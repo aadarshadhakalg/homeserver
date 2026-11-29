@@ -1,0 +1,161 @@
+---
+# Shrink the control plane to one master and turn the others into workers (2026-11-29).
+#
+# Why: every VM shares one physical disk, so three etcd members triple the fsync load on it (the 2026-11-28 outage
+# started as a disk stall that cost etcd its quorum), and the HA was mostly illusory (one host, one disk). Two more
+# workers give the video jobs room (e.g. the HyperFrames renderer next to a two-pod job).
+#
+# Usage (from configuration/):
+#   1. ansible-playbook playbooks/rke2-single-master.yml      # demotes every host in [former_masters]
+#   2. ansible-playbook playbooks/rke2.yml                    # rejoins them as agents ([worker_nodes])
+# Before step 1, hosts.ini lists the hosts to demote in [former_masters] and in [worker_nodes] (not in
+# [master_nodes]). Re-running is safe: a host that no longer runs rke2-server is skipped.
+#
+# Safety: no video job may be running; a fresh etcd snapshot is taken first and copied to the storage VM; each
+# master's etcd member is removed from the surviving master while it still runs (2 -> 1 members never loses
+# quorum), and the API and etcd health are checked before the next host. Restore if needed:
+#   rke2 server --cluster-reset --cluster-reset-restore-path=<snapshot>   (on the master, rke2-server stopped)
+
+- name: Off-host copies of the etcd snapshots (on the storage VM's NFS export)
+  hosts: storage_nodes
+  tasks:
+    - name: "Snapshot directory on the export (root only: snapshots hold every cluster secret)"
+      ansible.builtin.file:
+        path: /srv/nfs/etcd-backups
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+- name: The surviving master keeps copying its snapshots off the host
+  hosts: "{{ groups['master_nodes'][0] }}"
+  vars:
+    storage_ip: "{{ hostvars[groups['storage_nodes'][0]].ansible_host }}"
+  tasks:
+    - name: NFS client
+      ansible.builtin.dnf:
+        name: nfs-utils
+        state: present
+
+    - name: Mount the backup directory
+      ansible.posix.mount:
+        src: "{{ storage_ip }}:/srv/nfs/etcd-backups"
+        path: /mnt/etcd-backups
+        fstype: nfs
+        opts: "rw,soft,timeo=150,retrans=2,_netdev,nofail"
+        state: mounted
+
+    - name: "Copy new snapshots every 30 minutes; keep 14 days off-host"
+      ansible.builtin.cron:
+        name: etcd snapshots to storage
+        minute: "*/30"
+        job: >-
+          mountpoint -q /mnt/etcd-backups &&
+          cp -n /var/lib/rancher/rke2/server/db/snapshots/* /mnt/etcd-backups/ 2>/dev/null;
+          find /mnt/etcd-backups -type f -mtime +14 -delete
+
+- name: Demote masters to plain nodes, one at a time
+  hosts: former_masters
+  serial: 1
+  vars:
+    first: "{{ groups['master_nodes'][0] }}"
+    kubectl: /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
+    etcdctl: >-
+      /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml -n kube-system exec etcd-{{ first }} --
+      etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/var/lib/rancher/rke2/server/tls/etcd/server-ca.crt
+      --cert=/var/lib/rancher/rke2/server/tls/etcd/server-client.crt
+      --key=/var/lib/rancher/rke2/server/tls/etcd/server-client.key
+  tasks:
+    - name: Is this host still a server?
+      ansible.builtin.command: rpm -q rke2-server
+      register: is_server
+      changed_when: false
+      failed_when: false
+
+    - name: Nothing to do here
+      ansible.builtin.meta: end_host
+      when: is_server.rc != 0
+
+    - name: The surviving master is healthy
+      ansible.builtin.command: "{{ kubectl }} get --raw /readyz"
+      delegate_to: "{{ first }}"
+      changed_when: false
+
+    - name: No video job is running (a demotion restarts the control plane's view of the cluster)
+      ansible.builtin.shell: >-
+        {{ kubectl }} -n vlogs get pods --no-headers --field-selector=status.phase=Running
+        | grep -E '^vlogs-(job|shard|hf)-' || true
+      register: busy
+      delegate_to: "{{ first }}"
+      changed_when: false
+      failed_when: busy.stdout | trim | length > 0
+
+    - name: Fresh etcd snapshot before changing membership
+      ansible.builtin.command: rke2 etcd-snapshot save --name pre-demote-{{ inventory_hostname }}
+      delegate_to: "{{ first }}"
+      changed_when: true
+
+    - name: Copy it off the host now
+      ansible.builtin.shell: >-
+        mountpoint -q /mnt/etcd-backups &&
+        cp -n /var/lib/rancher/rke2/server/db/snapshots/pre-demote-{{ inventory_hostname }}* /mnt/etcd-backups/
+      delegate_to: "{{ first }}"
+      changed_when: true
+
+    - name: etcd members before
+      ansible.builtin.command: "{{ etcdctl }} member list -w simple"
+      register: members_before
+      delegate_to: "{{ first }}"
+      changed_when: false
+
+    - name: Move workloads off this host
+      ansible.builtin.command: >-
+        {{ kubectl }} drain {{ inventory_hostname }} --ignore-daemonsets --delete-emptydir-data
+        --timeout=300s --grace-period=60
+      delegate_to: "{{ first }}"
+      changed_when: true
+
+    - name: "Remove its etcd member from the surviving master (while it still runs: quorum is never lost)"
+      ansible.builtin.shell: |
+        id=$({{ etcdctl }} member list -w simple | awk -F', ' '$3 ~ /^{{ inventory_hostname }}-/ {print $1}')
+        if [ -n "$id" ]; then {{ etcdctl }} member remove "$id"; else echo "not a member"; fi
+      register: removed
+      delegate_to: "{{ first }}"
+      changed_when: "'removed' in removed.stdout"
+
+    - name: Stop the server here
+      ansible.builtin.systemd:
+        name: rke2-server
+        state: stopped
+        enabled: false
+
+    - name: Uninstall the server (the agent is installed by rke2.yml)
+      ansible.builtin.command: /usr/bin/rke2-uninstall.sh
+      changed_when: true
+
+    - name: Forget the old node object (it rejoins as an agent)
+      ansible.builtin.command: "{{ kubectl }} delete node {{ inventory_hostname }} --ignore-not-found"
+      delegate_to: "{{ first }}"
+      changed_when: true
+
+    - name: The API is ready again
+      ansible.builtin.command: "{{ kubectl }} get --raw /readyz"
+      register: ready
+      until: ready.rc == 0
+      retries: 30
+      delay: 10
+      delegate_to: "{{ first }}"
+      changed_when: false
+
+    - name: etcd is healthy with one member fewer
+      ansible.builtin.command: "{{ etcdctl }} endpoint health"
+      register: health
+      until: health.rc == 0
+      retries: 12
+      delay: 10
+      delegate_to: "{{ first }}"
+      changed_when: false
+
+    - name: Show the membership change
+      ansible.builtin.debug:
+        msg: "{{ members_before.stdout_lines | length }} members before; {{ inventory_hostname }} removed"

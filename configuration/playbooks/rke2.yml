@@ -7,7 +7,23 @@
   serial: 1 # first master must be up before the others can join
   vars:
     rke2_first: "{{ groups['master_nodes'][0] }}"
-    rke2_version: "" # empty = latest stable channel
+    # pinned: an empty version installs the newest release, and a node joining later then runs ahead of the
+    # control plane (2026-11-29: master2/master3 rejoined on v1.36.6 under a v1.35.7 server). Upgrade on purpose.
+    rke2_version: v1.35.7+rke2r1
+    # etcd's defaults (100 ms heartbeat, 1 s election) assume a dedicated fast disk; every VM here shares one
+    # physical disk, so give it room to ride out write spikes instead of losing its leader.
+    rke2_etcd_args:
+      - heartbeat-interval=500
+      - election-timeout=5000
+    # Protect the nodes from a pod that eats all memory: without swap, a node near the limit thrashes its page cache,
+    # floods the one disk every VM shares, and etcd on the masters loses its leader (2026-11-28: a video job on
+    # worker1 took the Kubernetes API down that way). Reserve room for the system and kubelet, and evict pods early.
+    rke2_kubelet_args:
+      - system-reserved=cpu=200m,memory=300Mi
+      - kube-reserved=cpu=200m,memory=300Mi
+      - eviction-hard=memory.available<250Mi,nodefs.available<10%,imagefs.available<15%
+      - eviction-soft=memory.available<400Mi
+      - eviction-soft-grace-period=memory.available=45s
   tasks:
     - name: Download RKE2 installer
       ansible.builtin.get_url:
@@ -39,10 +55,19 @@
           {% for h in groups['master_nodes'] %}
             - {{ hostvars[h].ansible_host }}
           {% endfor %}
+          etcd-arg:
+          {% for a in rke2_etcd_args %}
+            - {{ a }}
+          {% endfor %}
+          kubelet-arg:
+          {% for a in rke2_kubelet_args %}
+            - {{ a }}
+          {% endfor %}
           {% if inventory_hostname != rke2_first %}
           server: https://{{ hostvars[rke2_first].ansible_host }}:9345
           token: {{ hostvars[rke2_first].rke2_token }}
           {% endif %}
+      register: rke2_config
 
     - name: Start rke2-server
       ansible.builtin.systemd:
@@ -50,6 +75,24 @@
         state: started
         enabled: true
         daemon_reload: true
+
+    # One master at a time (serial: 1), and the next only once this one serves the API and etcd is healthy, so
+    # quorum is never at risk while a changed config is rolled out.
+    - name: Restart rke2-server for the new config
+      ansible.builtin.systemd:
+        name: rke2-server
+        state: restarted
+      when: rke2_config.changed and not ansible_check_mode
+
+    - name: Wait until this master serves a ready API again
+      ansible.builtin.command:
+        cmd: /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml get --raw /readyz
+      register: rke2_ready
+      until: rke2_ready.rc == 0
+      retries: 40
+      delay: 10
+      changed_when: false
+      when: rke2_config.changed and not ansible_check_mode
 
     - name: Wait for node token
       ansible.builtin.wait_for:
@@ -82,15 +125,53 @@
 
 - name: RKE2 workers
   hosts: worker_nodes
+  serial: 1 # one worker at a time, so workloads always have somewhere to run
   vars:
     rke2_first: "{{ groups['master_nodes'][0] }}"
-    rke2_version: ""
+    rke2_version: v1.35.7+rke2r1  # the same as the control plane
+    # Protect the nodes from a pod that eats all memory: without swap, a node near the limit thrashes its page cache,
+    # floods the one disk every VM shares, and etcd on the masters loses its leader (2026-11-28: a video job on
+    # worker1 took the Kubernetes API down that way). Reserve room for the system and kubelet, and evict pods early.
+    rke2_kubelet_args:
+      - system-reserved=cpu=200m,memory=300Mi
+      - kube-reserved=cpu=200m,memory=300Mi
+      - eviction-hard=memory.available<250Mi,nodefs.available<10%,imagefs.available<15%
+      - eviction-soft=memory.available<400Mi
+      - eviction-soft-grace-period=memory.available=45s
   tasks:
     - name: Download RKE2 installer
       ansible.builtin.get_url:
         url: https://get.rke2.io
         dest: /tmp/rke2-install.sh
         mode: "0755"
+
+    # a node on another version (e.g. joined while the version was unpinned) is reinstalled at the pinned one
+    - name: Installed RKE2 version
+      ansible.builtin.shell: rpm -q --qf '%{VERSION}' rke2-common 2>/dev/null | tr '~' '+' || true
+      register: rke2_installed
+      changed_when: false
+      check_mode: false  # read-only: needed to plan the rest
+
+    - name: Move workloads off a node on the wrong version
+      ansible.builtin.command: >-
+        /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml drain {{ inventory_hostname }}
+        --ignore-daemonsets --delete-emptydir-data --timeout=300s
+      delegate_to: "{{ rke2_first }}"
+      when: rke2_installed.stdout and ('v' + rke2_installed.stdout) != rke2_version
+      changed_when: true
+
+    - name: Uninstall the agent on the wrong version
+      ansible.builtin.command: /usr/bin/rke2-uninstall.sh
+      when: rke2_installed.stdout and ('v' + rke2_installed.stdout) != rke2_version
+      changed_when: true
+
+    - name: Forget its node object (it rejoins with fresh credentials)
+      ansible.builtin.command: >-
+        /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml delete node {{ inventory_hostname }}
+        --ignore-not-found
+      delegate_to: "{{ rke2_first }}"
+      when: rke2_installed.stdout and ('v' + rke2_installed.stdout) != rke2_version
+      changed_when: true
 
     - name: Install RKE2 agent
       ansible.builtin.command:
@@ -113,6 +194,11 @@
         content: |
           server: https://{{ hostvars[rke2_first].ansible_host }}:9345
           token: {{ hostvars[rke2_first].rke2_token }}
+          kubelet-arg:
+          {% for a in rke2_kubelet_args %}
+            - {{ a }}
+          {% endfor %}
+      register: rke2_config
 
     - name: Start rke2-agent
       ansible.builtin.systemd:
@@ -120,6 +206,25 @@
         state: started
         enabled: true
         daemon_reload: true
+
+    - name: Restart rke2-agent for the new config (running pods keep running)
+      ansible.builtin.systemd:
+        name: rke2-agent
+        state: restarted
+      when: rke2_config.changed and not ansible_check_mode
+
+    - name: Wait until this worker is Ready again
+      ansible.builtin.command:
+        cmd: >-
+          /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml wait --for=condition=Ready
+          node/{{ inventory_hostname }} --timeout=60s
+      delegate_to: "{{ rke2_first }}"
+      register: rke2_node_ready
+      until: rke2_node_ready.rc == 0
+      retries: 6
+      delay: 10
+      changed_when: false
+      when: rke2_config.changed and not ansible_check_mode
 
 - name: Fetch kubeconfig to the control machine
   hosts: master_nodes
