@@ -53,9 +53,9 @@ spec:
             - { name: PUBLIC_HOST, value: bot.aadarshadhakal.com.np }
             - { name: TRIGGER_WORDS, value: "aadarshadhakalg,aadarshadhakal,@aadarsha" }
             - { name: DM_MODE, value: always }        # "mention" = DMs answered only when Aadarsha is named
-            - { name: CLAUDE_MODEL, value: claude-opus-5-5 }
-            - { name: CLAUDE_EFFORT, value: low }
-            - { name: MAX_LLM_PER_HOUR, value: "120" } # caps the Claude bill if a group goes wild
+            - { name: GEMINI_MODEL, value: gemini-3.5-flash }
+            - { name: GEMINI_THINKING, value: LOW }
+            - { name: MAX_LLM_PER_HOUR, value: "120" } # caps the Gemini bill if a group goes wild
             - { name: HOME, value: /tmp }
           envFrom:
             - secretRef: { name: aadarshabot-secrets, optional: true }

@@ -185,7 +185,7 @@ button{background:#22c55e;color:#052e16;font-weight:600;cursor:pointer}
 </style></head><body><main><h1>🤖 आदर्शको फंकी बोट</h1>${body}</main></body></html>`;
 
 async function renderHome() {
-  const ai = `<p class="muted">Claude: ${llmEnabled() ? '✅ on' : '❌ off (canned jokes only — set ANTHROPIC_API_KEY)'}</p>`;
+  const ai = `<p class="muted">Gemini: ${llmEnabled() ? '✅ on' : '❌ off (canned jokes only — set GEMINI_API_KEY)'}</p>`;
   if (state.status === 'connected') {
     return page(`<div class="card"><p>✅ Connected as <b>+${(state.me || '').split('@')[0]}</b></p>
 <form method="post" action="/logout"><button class="danger">Unlink / re-login</button></form></div>${ai}`);
@@ -262,7 +262,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`login page on :${PORT}, claude ${llmEnabled() ? 'on' : 'off'}`));
+server.listen(PORT, () => console.log(`login page on :${PORT}, gemini ${llmEnabled() ? 'on' : 'off'}`));
 start().catch((err) => {
   console.error("startup failed", err);
   process.exit(1);

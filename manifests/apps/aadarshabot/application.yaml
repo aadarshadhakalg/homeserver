@@ -2,7 +2,7 @@
 # Aadarsha's funky WhatsApp bot: funny Nepali replies, jokes and games.
 # Created out of band in namespace aadarshabot (the repo is public):
 #   Secret `aadarshabot-basic-auth` (key `auth`, htpasswd) guards the login page;
-#   Secret `aadarshabot-secrets` (optional, key ANTHROPIC_API_KEY) turns on Claude replies.
+#   Secret `aadarshabot-secrets` (optional, key GEMINI_API_KEY) turns on Gemini replies.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

@@ -1,13 +1,14 @@
-// Funny Nepali replies from Claude, with canned lines when there's no key, the hourly
+// Funny Nepali replies from Gemini, with canned lines when there's no key, the hourly
 // budget is spent, or the API fails. Chat text is untrusted input: the model has no tools,
 // so the worst a prompt injection can do is make the bot say something silly.
-import Anthropic from '@anthropic-ai/sdk';
+import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
 
-const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
-const EFFORT = process.env.CLAUDE_EFFORT || 'low'; // one-liners don't need deep thinking
+// Pinned, not an alias like gemini-flash-latest, so the bot's voice only changes on purpose.
+const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+const THINKING = process.env.GEMINI_THINKING || 'LOW'; // one-liners don't need deep thinking
 const MAX_PER_HOUR = Number(process.env.MAX_LLM_PER_HOUR || 120); // caps the bill if a group goes wild
 
-const client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null;
+const client = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
 let windowStart = Date.now();
 let usedThisHour = 0;
 
@@ -47,32 +48,22 @@ export async function funnyReply({ history, isGroup, mentionedAadarsha }) {
     : 'कसैले बोटलाई सिधै (DM) म्यासेज पठायो।';
 
   try {
-    const response = await client.beta.messages.create({
+    const response = await client.models.generateContent({
       model: MODEL,
-      max_tokens: 2000,
-      output_config: { effort: EFFORT },
-      // On a policy decline the API retries on a fallback model inside the same call.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      system: SYSTEM,
-      messages: [
-        {
-          role: 'user',
-          content: `${situation}\n\nपछिल्लो च्याट:\n<chat>\n${transcript}\n</chat>\n\nअन्तिम म्यासेजलाई बोटको तर्फबाट एउटा रमाइलो नेपाली जवाफ लेख। जवाफ मात्र लेख।`,
-        },
-      ],
+      contents: `${situation}\n\nपछिल्लो च्याट:\n<chat>\n${transcript}\n</chat>\n\nअन्तिम म्यासेजलाई बोटको तर्फबाट एउटा रमाइलो नेपाली जवाफ लेख। जवाफ मात्र लेख।`,
+      config: {
+        systemInstruction: SYSTEM,
+        thinkingConfig: { thinkingLevel: ThinkingLevel[THINKING] || ThinkingLevel.LOW },
+        maxOutputTokens: 2000, // includes thinking tokens on Gemini 3.x
+        abortSignal: AbortSignal.timeout(20_000),
+      },
     });
-    if (response.stop_reason === 'refusal') return null;
-    const text = response.content
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text)
-      .join('')
-      .trim();
+    if (response.promptFeedback?.blockReason) return null;
+    const text = (response.text || '').trim();
     return text ? text.slice(0, 1000) : null;
   } catch (err) {
-    if (err instanceof Anthropic.RateLimitError) console.warn('claude rate limited');
-    else if (err instanceof Anthropic.APIError) console.error('claude api error', err.status, err.message);
-    else console.error('claude call failed', err?.message || err);
+    if (err instanceof ApiError) console.error('gemini api error', err.status, err.message?.slice(0, 200));
+    else console.error('gemini call failed', err?.message || err);
     return null;
   }
 }
