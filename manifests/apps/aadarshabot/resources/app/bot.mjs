@@ -10,22 +10,22 @@ import makeWASocket, {
   DisconnectReason,
   areJidsSameUser,
   fetchLatestBaileysVersion,
+  generateMessageIDV2,
   jidNormalizedUser,
   normalizeMessageContent,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { funnyReply, llmEnabled } from './brain.mjs';
-import { handleGame, randomDmLine, randomMentionLine } from './games.mjs';
+import { awayMessage, funnyReply, llmEnabled } from './brain.mjs';
+import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
 
 const AUTH_DIR = process.env.AUTH_DIR || './auth';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_HOST = process.env.PUBLIC_HOST || '';
 const TRIGGERS = (process.env.TRIGGER_WORDS || 'aadarshadhakalg,aadarshadhakal,@aadarsha')
   .split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
-const DM_MODE = process.env.DM_MODE || 'always'; // always | mention
-const COOLDOWN_MS = Number(process.env.CHAT_COOLDOWN_MS || 4000); // per chat, for free-form replies
+const COOLDOWN_MS = Number(process.env.CHAT_COOLDOWN_MS || 4000); // per group, for free-form replies
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
 
@@ -67,7 +67,11 @@ async function reply(chatId, text, quoted) {
   try {
     await sock.sendPresenceUpdate('composing', chatId);
     await new Promise((r) => setTimeout(r, 600 + Math.random() * 900)); // look human, and avoid burst sends
-    const msg = await sock.sendMessage(chatId, { text }, quoted ? { quoted } : {});
+    // Pick the id first and remember it before sending: Baileys emits our own message as an
+    // upsert before sendMessage returns, and it must not look like Aadarsha replying.
+    const messageId = generateMessageIDV2(sock.user?.id);
+    sent.set(messageId, undefined);
+    const msg = await sock.sendMessage(chatId, { text }, quoted ? { quoted, messageId } : { messageId });
     remember(msg);
     await sock.sendPresenceUpdate('paused', chatId);
   } catch (err) {
@@ -75,44 +79,88 @@ async function reply(chatId, text, quoted) {
   }
 }
 
-async function onMessage(m) {
+// ---------------------------------------------------------------- away replies
+// In one-to-one chats the bot stays quiet unless Aadarsha leaves someone hanging: after
+// AWAY_AFTER_MS without his reply it sends one "dada ko aatma" line. His own reply (from any
+// device) cancels it, and one line covers a whole unanswered stretch so nobody gets spammed.
+const AWAY_AFTER_MS = Number(process.env.AWAY_AFTER_MS || 5 * 60_000);
+const AWAY_COOLDOWN_MS = Number(process.env.AWAY_COOLDOWN_MS || 30 * 60_000);
+const away = new Map(); // chat key -> { keys, timer, sentAt }
+
+// Baileys 7 may name a chat by phone number and by LID; track both so a reply on either cancels.
+const chatKeys = (key) => [...new Set([key.remoteJid, key.remoteJidAlt].filter(Boolean).map(jidNormalizedUser))];
+
+function ownerReplied(key) {
+  for (const k of chatKeys(key)) {
+    const st = away.get(k);
+    if (!st) continue;
+    clearTimeout(st.timer);
+    for (const kk of st.keys) away.delete(kk);
+  }
+}
+
+function startAwayTimer(m, chatId) {
+  const keys = chatKeys(m.key);
+  const existing = keys.map((k) => away.get(k)).find(Boolean);
+  if (existing && (existing.timer || Date.now() - existing.sentAt < AWAY_COOLDOWN_MS)) return;
+  const st = { keys, sentAt: 0, timer: null };
+  st.timer = setTimeout(async () => {
+    st.timer = null;
+    st.sentAt = Date.now();
+    const out = (await awayMessage({ history: history.get(chatId) || [] })) || randomAwayLine();
+    pushHistory(chatId, 'बोट', out);
+    await reply(chatId, out);
+  }, AWAY_AFTER_MS);
+  for (const k of keys) away.set(k, st);
+}
+
+// Reactions, deletes and key exchanges are not "someone wrote to me".
+const IGNORED = new Set(['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'messageContextInfo', 'pollUpdateMessage', 'keepInChatMessage']);
+const isRealMessage = (message) => Object.keys(normalizeMessageContent(message) || {}).some((k) => !IGNORED.has(k));
+
+async function onMessage(m, live) {
   const chatId = m.key.remoteJid;
   if (!chatId || chatId === 'status@broadcast' || chatId.endsWith('@newsletter') || chatId.endsWith('@broadcast')) return;
-  if (!m.message || sent.has(m.key.id)) return;
-
-  const { text, ctx } = textOf(m.message);
-  if (!text.trim()) return;
+  if (!m.message || sent.has(m.key.id) || !isRealMessage(m.message)) return;
 
   const isGroup = chatId.endsWith('@g.us');
+  // Aadarsha answered this chat himself (text, voice note, sticker...): the aatma stands down.
+  if (m.key.fromMe && !isGroup) ownerReplied(m.key);
+  if (!live) return; // offline backlog: only used to cancel timers, never answered
+
+  const { text, ctx } = textOf(m.message);
   const name = (m.key.fromMe ? 'आदर्श' : m.pushName) || 'साथी';
-  pushHistory(chatId, name, text);
+  if (text.trim()) pushHistory(chatId, name, text);
 
   // This is the owner's own account: their typed messages arrive as fromMe. Only commands
   // from them count, so the bot doesn't answer everything Aadarsha types.
   if (m.key.fromMe && !text.trim().startsWith('!')) return;
 
-  // 1. Commands and running games work everywhere.
-  const gameReply = handleGame(chatId, text, name);
+  // 1. Commands and running games work everywhere, instantly.
+  const gameReply = text.trim() ? handleGame(chatId, text, name) : null;
   if (gameReply) {
     pushHistory(chatId, 'बोट', gameReply);
     return reply(chatId, gameReply, m);
   }
   if (m.key.fromMe) return;
 
-  // 2. Free-form replies: DMs always (by default); groups only when called.
+  // 2. One-to-one chats: wait to see if Aadarsha replies.
+  if (!isGroup) return startAwayTimer(m, chatId);
+
+  // 3. Groups: answer only when called.
+  if (!text.trim()) return;
   const lower = text.toLowerCase();
   const mentionedAadarsha = TRIGGERS.some((w) => lower.includes(w));
   const mentionedBot = (ctx?.mentionedJid || []).some(isMe);
   const repliedToBot = ctx?.participant && isMe(ctx.participant) && ctx.stanzaId && sent.has(ctx.stanzaId);
-  const called = mentionedAadarsha || mentionedBot || repliedToBot;
-  if (isGroup ? !called : DM_MODE === 'mention' && !called) return;
+  if (!(mentionedAadarsha || mentionedBot || repliedToBot)) return;
 
   const now = Date.now();
   if (now - (lastReplyAt.get(chatId) || 0) < COOLDOWN_MS) return;
   lastReplyAt.set(chatId, now);
 
   const generated = await funnyReply({ history: history.get(chatId) || [], isGroup, mentionedAadarsha: mentionedAadarsha || mentionedBot });
-  const out = generated || (isGroup || mentionedAadarsha ? randomMentionLine() : randomDmLine());
+  const out = generated || randomMentionLine();
   pushHistory(chatId, 'बोट', out);
   return reply(chatId, out, m);
 }
@@ -162,9 +210,10 @@ async function start() {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+    // 'append' is history caught up after a reconnect: it may hold Aadarsha's replies (which
+    // cancel away timers) but is never answered.
     for (const m of messages) {
-      onMessage(m).catch((err) => console.error('message handler failed', err?.message || err));
+      onMessage(m, type === 'notify').catch((err) => console.error('message handler failed', err?.message || err));
     }
   });
 }

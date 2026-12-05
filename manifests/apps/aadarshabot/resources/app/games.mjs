@@ -37,6 +37,16 @@ export const MENTION_LINES = [
   'आदर्श दाइ अहिले offline, तर उहाँको स्वैग 24/7 online छ 🔥🕶️',
 ];
 
+// Fallbacks for the away message when Gemini is unavailable. Statements, not jokes.
+export const AWAY_LINES = [
+  'दाइ अहिले chill मोडमा हुनुहुन्छ 😎 म उहाँको आत्मा हुँ, म्यासेज सुरक्षित राखेको छु, दाइ फर्किएपछि जवाफ आउँछ 👻',
+  'Dada aile chill ma xa 🛋️ Ma dada ko aatma ho, message pugyo, dada le pachi reply garcha 👻✌️',
+  'दाइको शरीर अहिले सोफामा छ, आत्मा म यहाँ ड्युटीमा छु 👻 तपाईंको म्यासेज दाइसम्म पुर्याउँछु!',
+  'Dada aile offline mode ma tapasya gardai hunuhuncha 🧘 ma unko digital aatma, message note gariyo 📝',
+  'दाइ अहिले आफ्नै संसारमा हराउनुभएको छ 🌌 म उहाँको आत्मा, तपाईंलाई भन्न आएँ: दाइ छिट्टै फर्किनुहुन्छ 👻',
+  'Dada ko phone yahi cha, tara dada ko mann kahi aru cha 😌 ma dada ko aatma, reply pachi aaucha hai 👻',
+];
+
 export const DM_LINES = [
   'नमस्ते! 🙏 म आदर्श दाइको फंकी बोट हुँ। "!help" लेख, अनि रमाइलो सुरु गरौं 🎉',
   'ए हजुर! बोट हाजिर छ 🤖 जोक चाहियो भने "!joke", खेल खेल्ने भए "!help" 🎮',
@@ -136,6 +146,7 @@ export function hasActiveGame(chatId) {
 export const randomJoke = () => pick(JOKES);
 export const randomMentionLine = () => pick(MENTION_LINES);
 export const randomDmLine = () => pick(DM_LINES);
+export const randomAwayLine = () => pick(AWAY_LINES);
 
 function rashifal(name) {
   return `🔮 *${name}* को आजको राशिफल:\n${pick(RASHI_START)} ${pick(RASHI_MID)}\n${pick(RASHI_END)}`;

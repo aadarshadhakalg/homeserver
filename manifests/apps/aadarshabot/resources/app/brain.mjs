@@ -69,3 +69,55 @@ export async function funnyReply({ history, isGroup, mentionedAadarsha }) {
     return null;
   }
 }
+
+// ---------------------------------------------------------------- away message
+// One-to-one chats where Aadarsha hasn't replied for a while: the bot speaks as his "aatma".
+// A random scenario plus the last few lines it sent keep each one new.
+const SCENES = [
+  'सोफामा chill गर्दै', 'मोमो खाँदै', 'दिउँसोको निद्रामा', 'Kubernetes सँग झगडा गर्दै', 'चिया पिउँदै डाँडा हेर्दै',
+  'ध्यानमा (वास्तवमा सुतेको)', 'traffic मा फसेर', 'gym जाने सोच्दै (तर नगएको)', 'क्रिकेट हेर्दै', 'code debug गर्दै',
+  'आमाको काममा व्यस्त', 'गीत सुन्दै हराएर', 'मिटिङमा "mute" भएर', 'बादल हेर्दै philosophy सोच्दै', 'फोन चार्जमा राखेर टाढा',
+];
+const recentAway = [];
+
+export async function awayMessage({ history }) {
+  if (!client || !budgetOk()) return null;
+  usedThisHour++;
+  const scene = SCENES[Math.floor(Math.random() * SCENES.length)];
+  const transcript = history.slice(-6).map((h) => `${h.name}: ${h.text}`).join('\n');
+  const avoid = recentAway.length ? `\nयी पहिले नै भनिसकियो, नदोहोर्याऊ:\n${recentAway.map((l) => `- ${l}`).join('\n')}` : '';
+  try {
+    const response = await client.models.generateContent({
+      model: MODEL,
+      contents: `कसैले आदर्श (दाइ/dada) लाई personal च्याटमा म्यासेज पठायो, तर दाइले ५ मिनेटसम्म जवाफ दिनुभएन।
+तिमी दाइको "आत्मा" (aatma) हौ। एउटा रमाइलो statement लेख: दाइ अहिले कहाँ/के गर्दै हुनुहुन्छ (यस पटकको scene: ${scene}), तिमी दाइको आत्मा हौ, र दाइ पछि जवाफ दिनुहुन्छ।
+उदाहरणको भाव: "Dada aile chill ma xa, ma dada ko aatma ho" — तर हरेक पटक नयाँ शब्द र नयाँ कल्पना।
+- यो जोक (प्रश्न-उत्तर वा punchline) होइन, एउटा फनी statement मात्र।
+- १-२ लाइन, २-३ इमोजी (👻 राम्रो मिल्छ)।
+- पठाउनेले Roman नेपाली (जस्तै "k cha") लेखेको भए Roman नेपालीमा, देवनागरी लेखेको भए देवनागरीमा लेख।
+- म्यासेजको विषयमा कुनै वाचा वा जवाफ नदेऊ; त्यो दाइ आफैं गर्नुहुन्छ।${avoid}
+
+<chat>
+${transcript || '(भ्वाइस/फोटो म्यासेज)'}
+</chat>
+
+statement मात्र लेख।`,
+      config: {
+        systemInstruction: SYSTEM,
+        thinkingConfig: { thinkingLevel: ThinkingLevel[THINKING] || ThinkingLevel.MINIMAL },
+        maxOutputTokens: 1000,
+        abortSignal: AbortSignal.timeout(30_000),
+      },
+    });
+    if (response.promptFeedback?.blockReason) return null;
+    const text = (response.text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim().slice(0, 600);
+    if (!text) return null;
+    recentAway.push(text);
+    if (recentAway.length > 5) recentAway.shift();
+    return text;
+  } catch (err) {
+    if (err instanceof ApiError) console.error('gemini api error', err.status, err.message?.slice(0, 200));
+    else console.error('gemini call failed', err?.message || err);
+    return null;
+  }
+}
