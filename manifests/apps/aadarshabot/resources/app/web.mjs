@@ -68,10 +68,14 @@ function recordFailure(ip) {
   if (failures.size > 10_000) failures.delete(failures.keys().next().value);
 }
 
-// Browsers send cookies on cross-site requests only under SameSite rules; check Origin too.
+// Refuse POSTs made by other sites. Browsers set Sec-Fetch-Site themselves (pages can't forge
+// it), so trust it first: Chrome sends "Origin: null" on form posts from no-referrer pages,
+// which an Origin-only check wrongly refused (2026-12-06). Origin covers older clients.
 function sameOrigin(req, publicHost) {
+  const site = req.headers['sec-fetch-site'];
+  if (site) return site === 'same-origin' || site === 'none';
   const origin = req.headers.origin;
-  if (!origin) return req.headers['sec-fetch-site'] !== 'cross-site';
+  if (!origin) return true;
   try {
     const host = new URL(origin).host;
     return host === req.headers.host || (publicHost && host === publicHost);
@@ -207,7 +211,7 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink }) {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
         'x-frame-options': 'DENY',
-        'referrer-policy': 'no-referrer',
+        'referrer-policy': 'same-origin',
         'x-content-type-options': 'nosniff',
         'content-security-policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'",
         ...headers,
