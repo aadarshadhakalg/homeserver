@@ -54,7 +54,7 @@ spec:
             - { name: TRIGGER_WORDS, value: "aadarshadhakalg,aadarshadhakal,@aadarsha" }
             - { name: DM_MODE, value: always }        # "mention" = DMs answered only when Aadarsha is named
             - { name: GEMINI_MODEL, value: gemini-3.5-flash }
-            - { name: GEMINI_THINKING, value: LOW }
+            - { name: GEMINI_THINKING, value: MINIMAL }   # ~3 s replies; LOW took ~8.5 s
             - { name: MAX_LLM_PER_HOUR, value: "120" } # caps the Gemini bill if a group goes wild
             - { name: HOME, value: /tmp }
           envFrom:

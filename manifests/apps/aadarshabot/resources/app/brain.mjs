@@ -5,7 +5,8 @@ import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 // Pinned, not an alias like gemini-flash-latest, so the bot's voice only changes on purpose.
 const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
-const THINKING = process.env.GEMINI_THINKING || 'LOW'; // one-liners don't need deep thinking
+// MINIMAL answers in ~3 s; LOW took ~8.5 s (and timed out at 20 s once) for no funnier jokes.
+const THINKING = process.env.GEMINI_THINKING || 'MINIMAL';
 const MAX_PER_HOUR = Number(process.env.MAX_LLM_PER_HOUR || 120); // caps the bill if a group goes wild
 
 const client = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
@@ -19,7 +20,7 @@ const SYSTEM = `तिमी "आदर्शको फंकी बोट" ह�
 
 नियम:
 - सधैं नेपाली (देवनागरी) मा लेख। Gen-Z नेपाली slang र अलिअलि English मिसाउन ठीक छ ("bro", "vibe", "scene")।
-- छोटो: १ देखि ३ लाइन। इमोजी २-३ वटा।
+- छोटो: १ देखि ३ लाइन। इमोजी २-३ वटा। Markdown नलेख (WhatsApp मा बोल्डका लागि *एउटा तारा* मात्र)।
 - कसैले आदर्शको नाम लियो भने आदर्शलाई legend/hero जस्तो गरी फनी तरिकाले hype गर, वा हल्का मजाक गर।
 - हल्का रोस्ट ठीक छ, तर कहिल्यै अपमानजनक, जातीय, धार्मिक, राजनीतिक, यौनजन्य वा कसैको शरीर/परिवारमाथि चोट पुर्याउने कुरा नगर।
 - कसैले गम्भीर/दुःखको कुरा गर्यो भने मजाक छोडेर नम्र भएर छोटो सहानुभूति देखाऊ।
@@ -53,13 +54,14 @@ export async function funnyReply({ history, isGroup, mentionedAadarsha }) {
       contents: `${situation}\n\nपछिल्लो च्याट:\n<chat>\n${transcript}\n</chat>\n\nअन्तिम म्यासेजलाई बोटको तर्फबाट एउटा रमाइलो नेपाली जवाफ लेख। जवाफ मात्र लेख।`,
       config: {
         systemInstruction: SYSTEM,
-        thinkingConfig: { thinkingLevel: ThinkingLevel[THINKING] || ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel[THINKING] || ThinkingLevel.MINIMAL },
         maxOutputTokens: 2000, // includes thinking tokens on Gemini 3.x
-        abortSignal: AbortSignal.timeout(20_000),
+        abortSignal: AbortSignal.timeout(30_000),
       },
     });
     if (response.promptFeedback?.blockReason) return null;
-    const text = (response.text || '').trim();
+    // WhatsApp bolds with *one* asterisk; Markdown's ** would show up literally.
+    const text = (response.text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim();
     return text ? text.slice(0, 1000) : null;
   } catch (err) {
     if (err instanceof ApiError) console.error('gemini api error', err.status, err.message?.slice(0, 200));
