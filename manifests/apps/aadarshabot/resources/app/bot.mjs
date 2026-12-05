@@ -1,9 +1,7 @@
 // Aadarsha's funky WhatsApp bot.
 // WhatsApp side: Baileys links this process as a "linked device" of a WhatsApp (Business)
 // account, so it can sit in ordinary groups (the official Cloud API can't).
-// Web side: a tiny login page that shows the QR / pairing code. It is protected by basic
-// auth at the ingress; anyone who could open it could link their own account instead.
-import http from 'node:http';
+// Web side: a signed-in dashboard (web.mjs) for linking WhatsApp and editing settings.
 import fs from 'node:fs/promises';
 import makeWASocket, {
   Browsers,
@@ -16,16 +14,16 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import QRCode from 'qrcode';
 import { awayMessage, funnyReply, llmEnabled } from './brain.mjs';
 import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
+import { settings } from './settings.mjs';
+import { startWeb } from './web.mjs';
 
 const AUTH_DIR = process.env.AUTH_DIR || './auth';
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_HOST = process.env.PUBLIC_HOST || '';
-const TRIGGERS = (process.env.TRIGGER_WORDS || 'aadarshadhakalg,aadarshadhakal,@aadarsha')
-  .split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
-const COOLDOWN_MS = Number(process.env.CHAT_COOLDOWN_MS || 4000); // per group, for free-form replies
+// Trigger words, delays and switches are read from settings() on each message (dashboard-editable).
+const triggers = () => settings().triggerWords.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean);
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
 
@@ -80,11 +78,9 @@ async function reply(chatId, text, quoted) {
 }
 
 // ---------------------------------------------------------------- away replies
-// In one-to-one chats the bot stays quiet unless Aadarsha leaves someone hanging: after
-// AWAY_AFTER_MS without his reply it sends one "dada ko aatma" line. His own reply (from any
-// device) cancels it, and one line covers a whole unanswered stretch so nobody gets spammed.
-const AWAY_AFTER_MS = Number(process.env.AWAY_AFTER_MS || 5 * 60_000);
-const AWAY_COOLDOWN_MS = Number(process.env.AWAY_COOLDOWN_MS || 30 * 60_000);
+// In one-to-one chats the bot sends one "dada ko aatma" line after awayAfterSec (0 = instant)
+// unless Aadarsha replies first. His own reply (from any device) cancels it and resets the
+// cooldown; one line covers a whole unanswered stretch so nobody gets spammed.
 const away = new Map(); // chat key -> { keys, timer, sentAt }
 
 // Baileys 7 may name a chat by phone number and by LID; track both so a reply on either cancels.
@@ -102,7 +98,7 @@ function ownerReplied(key) {
 function startAwayTimer(m, chatId) {
   const keys = chatKeys(m.key);
   const existing = keys.map((k) => away.get(k)).find(Boolean);
-  if (existing && (existing.timer || Date.now() - existing.sentAt < AWAY_COOLDOWN_MS)) return;
+  if (existing && (existing.timer || Date.now() - existing.sentAt < settings().awayCooldownMin * 60_000)) return;
   const st = { keys, sentAt: 0, timer: null };
   st.timer = setTimeout(async () => {
     st.timer = null;
@@ -110,7 +106,7 @@ function startAwayTimer(m, chatId) {
     const out = (await awayMessage({ history: history.get(chatId) || [] })) || randomAwayLine();
     pushHistory(chatId, 'बोट', out);
     await reply(chatId, out);
-  }, AWAY_AFTER_MS);
+  }, settings().awayAfterSec * 1000);
   for (const k of keys) away.set(k, st);
 }
 
@@ -145,21 +141,21 @@ async function onMessage(m, live) {
   if (m.key.fromMe) return;
 
   // 2. One-to-one chats: wait to see if Aadarsha replies.
-  if (!isGroup) return startAwayTimer(m, chatId);
+  if (!isGroup) return settings().dmAway ? startAwayTimer(m, chatId) : undefined;
 
   // 3. Groups: answer only when called.
-  if (!text.trim()) return;
+  if (!text.trim() || !settings().groupReplies) return;
   const lower = text.toLowerCase();
-  const mentionedAadarsha = TRIGGERS.some((w) => lower.includes(w));
+  const mentionedAadarsha = triggers().some((w) => lower.includes(w));
   const mentionedBot = (ctx?.mentionedJid || []).some(isMe);
   const repliedToBot = ctx?.participant && isMe(ctx.participant) && ctx.stanzaId && sent.has(ctx.stanzaId);
   if (!(mentionedAadarsha || mentionedBot || repliedToBot)) return;
 
   const now = Date.now();
-  if (now - (lastReplyAt.get(chatId) || 0) < COOLDOWN_MS) return;
+  if (now - (lastReplyAt.get(chatId) || 0) < settings().groupCooldownSec * 1000) return;
   lastReplyAt.set(chatId, now);
 
-  const generated = await funnyReply({ history: history.get(chatId) || [], isGroup, mentionedAadarsha: mentionedAadarsha || mentionedBot });
+  const generated = await funnyReply({ history: history.get(chatId) || [] });
   const out = generated || randomMentionLine();
   pushHistory(chatId, 'बोट', out);
   return reply(chatId, out, m);
@@ -218,102 +214,27 @@ async function start() {
   });
 }
 
-// ---------------------------------------------------------------- login page
+// ---------------------------------------------------------------- dashboard
 
-const page = (body) => `<!DOCTYPE html><html lang="ne"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>आदर्शको बोट</title>
-<style>
-body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;justify-content:center;padding:2rem 1rem;margin:0}
-main{max-width:420px;width:100%;text-align:center}
-h1{font-size:1.5rem}.card{background:#1e293b;border-radius:16px;padding:1.5rem;margin:1rem 0}
-img{width:100%;max-width:300px;background:#fff;border-radius:12px;padding:8px;box-sizing:border-box}
-code{font-size:2rem;letter-spacing:.3rem;color:#facc15}
-input,button{font:inherit;padding:.6rem .9rem;border-radius:10px;border:0;margin:.25rem}
-button{background:#22c55e;color:#052e16;font-weight:600;cursor:pointer}
-.danger{background:#ef4444;color:#fff}.muted{color:#94a3b8;font-size:.9rem}
-</style></head><body><main><h1>🤖 आदर्शको फंकी बोट</h1>${body}</main></body></html>`;
-
-async function renderHome() {
-  const ai = `<p class="muted">Gemini: ${llmEnabled() ? '✅ on' : '❌ off (canned jokes only — set GEMINI_API_KEY)'}</p>`;
-  if (state.status === 'connected') {
-    return page(`<div class="card"><p>✅ Connected as <b>+${(state.me || '').split('@')[0]}</b></p>
-<form method="post" action="/logout"><button class="danger">Unlink / re-login</button></form></div>${ai}`);
-  }
-  let body = `<div class="card"><p>Status: <b>${state.status}</b></p>`;
-  if (state.qr) {
-    const img = await QRCode.toDataURL(state.qr, { margin: 1, width: 300 });
-    body += `<p>WhatsApp Business → ⋮ / Settings → <b>Linked devices</b> → <b>Link a device</b>, then scan:</p><img src="${img}" alt="QR">`;
-  }
-  if (state.pairingCode) body += `<p>Or enter this code on your phone:</p><code>${state.pairingCode}</code>`;
-  body += `</div><div class="card"><p>Only have one phone? Link with a code instead:</p>
-<form method="post" action="/pair"><input name="phone" placeholder="9779812345678" inputmode="numeric" required><button>Get code</button></form>
-<p class="muted">Country code + number, digits only. Then: Linked devices → Link with phone number.</p></div>${ai}
-<p class="muted">This page refreshes every 5 seconds.</p><script>setTimeout(()=>location.reload(),5000)</script>`;
-  return page(body);
-}
-
-function readBody(req) {
-  return new Promise((resolve) => {
-    let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 2048) req.destroy(); });
-    req.on('end', () => resolve(new URLSearchParams(data)));
-  });
-}
-
-// Basic auth credentials ride along on cross-site form posts, so refuse POSTs from other origins.
-function sameOrigin(req) {
-  const origin = req.headers.origin;
-  if (!origin) return req.headers['sec-fetch-site'] !== 'cross-site';
-  try {
-    const host = new URL(origin).host;
-    return host === req.headers.host || (PUBLIC_HOST && host === PUBLIC_HOST);
-  } catch {
-    return false;
-  }
-}
-
-const server = http.createServer(async (req, res) => {
-  try {
-    if (req.url === '/healthz') {
-      res.writeHead(200, { 'content-type': 'text/plain' });
-      return res.end(state.status);
-    }
-    if (req.method === 'GET' && req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      return res.end(await renderHome());
-    }
-    if (req.method === 'POST' && (req.url === '/pair' || req.url === '/logout')) {
-      if (!sameOrigin(req)) {
-        res.writeHead(403);
-        return res.end('forbidden');
-      }
-      const form = await readBody(req);
-      if (req.url === '/pair') {
-        const phone = (form.get('phone') || '').replace(/\D/g, '');
-        if (phone.length >= 8 && state.status !== 'connected' && sock) {
-          state.pairingCode = await sock.requestPairingCode(phone).catch((e) => {
-            state.lastError = e?.message;
-            return null;
-          });
-        }
-      } else if (sock && state.status === 'connected') {
-        await sock.logout().catch(() => {}); // triggers loggedOut -> session wipe -> fresh QR
-      }
-      res.writeHead(303, { location: '/' });
-      return res.end();
-    }
-    res.writeHead(404);
-    res.end('not found');
-  } catch (err) {
-    console.error('http error', err);
-    res.writeHead(500);
-    res.end('error');
-  }
+const server = startWeb({
+  port: PORT,
+  publicHost: PUBLIC_HOST,
+  state,
+  onPair: async (phone) => {
+    if (phone.length < 8 || state.status === 'connected' || !sock) return;
+    state.pairingCode = await sock.requestPairingCode(phone).catch((e) => {
+      state.lastError = e?.message;
+      return null;
+    });
+  },
+  // logout() makes WhatsApp close with loggedOut -> session wiped -> fresh QR.
+  onUnlink: async () => {
+    if (sock && state.status === 'connected') await sock.logout().catch(() => {});
+  },
 });
-
-server.listen(PORT, () => console.log(`login page on :${PORT}, gemini ${llmEnabled() ? 'on' : 'off'}`));
+console.log(`gemini ${llmEnabled() ? 'on' : 'off'}`);
 start().catch((err) => {
-  console.error("startup failed", err);
+  console.error('startup failed', err);
   process.exit(1);
 });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { server.close(); sock?.end?.(); process.exit(0); });

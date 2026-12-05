@@ -51,6 +51,10 @@ spec:
             - { name: AUTH_DIR, value: /data/auth }
             - { name: PORT, value: "3000" }
             - { name: PUBLIC_HOST, value: bot.aadarshadhakal.com.np }
+            # Dashboard edits live here and override the defaults below; the env values only seed it.
+            - { name: SETTINGS_FILE, value: /data/settings.json }
+            - { name: SESSION_KEY_FILE, value: /data/session.key }
+            - { name: ADMIN_USER, value: aadarsha }   # password: ADMIN_PASSWORD in aadarshabot-secrets until changed in the dashboard
             - { name: TRIGGER_WORDS, value: "aadarshadhakalg,aadarshadhakal,@aadarsha" }
             # One-to-one chats: the bot answers with one "dada ko aatma" line right away (the user asked
             # for instant on 2026-12-06; was 5 min). At most one per 30 min per chat, and Aadarsha
