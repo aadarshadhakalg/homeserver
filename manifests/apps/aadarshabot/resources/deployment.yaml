@@ -52,9 +52,10 @@ spec:
             - { name: PORT, value: "3000" }
             - { name: PUBLIC_HOST, value: bot.aadarshadhakal.com.np }
             - { name: TRIGGER_WORDS, value: "aadarshadhakalg,aadarshadhakal,@aadarsha" }
-            # One-to-one chats: if Aadarsha hasn't replied after 5 min, the bot sends one "dada ko aatma"
-            # line; at most one per 30 min per chat so a friend who keeps texting isn't spammed.
-            - { name: AWAY_AFTER_MS, value: "300000" }
+            # One-to-one chats: the bot answers with one "dada ko aatma" line right away (the user asked
+            # for instant on 2026-12-06; was 5 min). At most one per 30 min per chat, and Aadarsha
+            # replying resets it, so a friend who keeps texting isn't spammed.
+            - { name: AWAY_AFTER_MS, value: "0" }
             - { name: AWAY_COOLDOWN_MS, value: "1800000" }
             - { name: GEMINI_MODEL, value: gemini-3.5-flash }
             - { name: GEMINI_THINKING, value: MINIMAL }   # ~3 s replies; LOW took ~8.5 s
