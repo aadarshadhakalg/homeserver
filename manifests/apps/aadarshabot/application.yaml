@@ -1,8 +1,9 @@
 ---
 # Aadarsha's funky WhatsApp bot: funny Nepali replies, jokes and games.
-# Created out of band in namespace aadarshabot (the repo is public):
-#   Secret `aadarshabot-basic-auth` (key `auth`, htpasswd) guards the login page;
-#   Secret `aadarshabot-secrets` (optional, key GEMINI_API_KEY) turns on Gemini replies.
+# Created out of band in namespace aadarshabot (the repo is public): Secret
+# `aadarshabot-secrets` with ADMIN_PASSWORD (first dashboard password, user `aadarsha`)
+# and optionally GEMINI_API_KEY. Both can be changed later from the dashboard, which
+# keeps its own copy in /data/settings.json on the session volume.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
