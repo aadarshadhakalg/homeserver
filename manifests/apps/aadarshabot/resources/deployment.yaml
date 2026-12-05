@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aadarshabot
+  namespace: aadarshabot
+spec:
+  replicas: 1                 # one WhatsApp session: two sockets on the same keys kick each other off
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: aadarshabot }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: aadarshabot }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:   # never on the etcd node
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: DoesNotExist }]
+          preferredDuringSchedulingIgnoredDuringExecution:  # the quiet ex-masters, leaving the workers to vlogs jobs
+            - weight: 100
+              preference:
+                matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [master2, master3] }]
+      initContainers:
+        # Installs the exact versions in package-lock.json from npm on each start.
+        - name: install
+          image: node:22.23.5-bookworm-slim
+          workingDir: /app
+          command: [sh, -c, "cp /code/* /app/ && npm ci --omit=dev --no-audit --no-fund"]
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: npm_config_cache, value: /tmp/.npm }
+            - { name: npm_config_update_notifier, value: "false" }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 768Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: code, mountPath: /code }
+            - { name: app, mountPath: /app }
+            - { name: tmp, mountPath: /tmp }
+      containers:
+        - name: bot
+          image: node:22.23.5-bookworm-slim
+          workingDir: /app
+          command: [node, bot.mjs]
+          env:
+            - { name: TZ, value: Asia/Kathmandu }
+            - { name: AUTH_DIR, value: /data/auth }
+            - { name: PORT, value: "3000" }
+            - { name: PUBLIC_HOST, value: bot.aadarshadhakal.com.np }
+            - { name: TRIGGER_WORDS, value: "aadarshadhakalg,aadarshadhakal,@aadarsha" }
+            - { name: DM_MODE, value: always }        # "mention" = DMs answered only when Aadarsha is named
+            - { name: CLAUDE_MODEL, value: claude-opus-5-5 }
+            - { name: CLAUDE_EFFORT, value: low }
+            - { name: MAX_LLM_PER_HOUR, value: "120" } # caps the Claude bill if a group goes wild
+            - { name: HOME, value: /tmp }
+          envFrom:
+            - secretRef: { name: aadarshabot-secrets, optional: true }
+          ports: [{ containerPort: 3000, name: http }]
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 30, failureThreshold: 5 }
+          resources:
+            requests: { cpu: 50m, memory: 160Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: app, mountPath: /app }
+            - { name: session, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: code
+          configMap: { name: aadarshabot-code }
+        - name: app
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: session
+          persistentVolumeClaim: { claimName: aadarshabot-session }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aadarshabot
+  namespace: aadarshabot
+spec:
+  selector: { app.kubernetes.io/name: aadarshabot }
+  ports: [{ port: 80, targetPort: http, name: http }]

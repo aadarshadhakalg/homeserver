@@ -1,0 +1,25 @@
+---
+# Aadarsha's funky WhatsApp bot: funny Nepali replies, jokes and games.
+# Created out of band in namespace aadarshabot (the repo is public):
+#   Secret `aadarshabot-basic-auth` (key `auth`, htpasswd) guards the login page;
+#   Secret `aadarshabot-secrets` (optional, key ANTHROPIC_API_KEY) turns on Claude replies.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aadarshabot
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/aadarshadhakalg/homeserver.git
+    targetRevision: main
+    # resources/, not this folder: a directory source here would also render
+    # this file, which app-of-apps owns, and the two would fight over it.
+    path: manifests/apps/aadarshabot/resources
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aadarshabot
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

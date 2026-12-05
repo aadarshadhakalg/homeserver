@@ -1,0 +1,11 @@
+# The WhatsApp session (linked-device keys). Losing it only means scanning the QR again.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aadarshabot-session
+  namespace: aadarshabot
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,0 +1,15 @@
+{
+  "name": "aadarshabot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "bot.mjs",
+  "scripts": { "start": "node bot.mjs", "test": "node selftest.mjs" },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
+    "@whiskeysockets/baileys": "7.0.2",
+    "pino": "9.6.0",
+    "qrcode": "1.5.4"
+  }
+}

@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: aadarshabot
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - deployment.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+# The bot's code ships as a ConfigMap instead of an image: no build pipeline for a few
+# hundred lines of JS. The name hash changes with the code, so a push rolls the pod.
+configMapGenerator:
+  - name: aadarshabot-code
+    files:
+      - app/package.json
+      - app/package-lock.json
+      - app/bot.mjs
+      - app/brain.mjs
+      - app/games.mjs

@@ -1,0 +1,21 @@
+# The login page shows the WhatsApp QR / pairing code: whoever opens it could link their
+# own account to the bot, so basic auth must be in place before this syncs (Cloudflare
+# routes *.aadarshadhakal.com.np here, so the Ingress is public the moment it exists).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aadarshabot
+  namespace: aadarshabot
+  annotations:
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: aadarshabot-basic-auth
+    nginx.ingress.kubernetes.io/auth-realm: "Aadarsha bot"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: bot.aadarshadhakal.com.np
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: aadarshabot, port: { name: http } } }
