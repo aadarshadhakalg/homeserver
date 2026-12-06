@@ -17,5 +17,6 @@ configMapGenerator:
       - app/bot.mjs
       - app/brain.mjs
       - app/games.mjs
+      - app/replies.mjs
       - app/settings.mjs
       - app/web.mjs

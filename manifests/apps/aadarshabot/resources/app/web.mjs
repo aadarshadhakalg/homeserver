@@ -7,6 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { lastAiError, llmEnabled, testReply, usage } from './brain.mjs';
+import { recentReplies } from './replies.mjs';
 import {
   FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, settings, updateFromForm,
 } from './settings.mjs';
@@ -116,7 +117,9 @@ button.ghost{background:#1e2b45;color:#e2e8f0}button.danger{background:#ef4444;c
 .qr{width:100%;max-width:280px;background:#fff;border-radius:12px;padding:8px}.muted{color:#7c8aa5;font-size:.85rem}
 code.pair{font-size:1.8rem;letter-spacing:.3rem;color:#facc15}.pill{display:inline-block;padding:.15rem .6rem;border-radius:99px;font-size:.8rem;background:#1e2b45}
 .pill.on{background:#14532d;color:#bbf7d0}.pill.off{background:#4c0519;color:#fecdd3}pre{white-space:pre-wrap;margin:.5rem 0 0}
-.login{max-width:360px;margin:12vh auto 0}`;
+.login{max-width:360px;margin:12vh auto 0}
+.reply{border-top:1px solid #1e2b45;padding:.7rem 0}.reply:first-of-type{border-top:0}.reply .meta{font-size:.8rem;color:#7c8aa5}
+.reply .in{color:#94a3b8;margin:.3rem 0 0}.reply .out{margin:.2rem 0 0}.replies{max-height:28rem;overflow-y:auto}`;
 
 const page = (title, body, script = '') => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
@@ -140,6 +143,17 @@ const FLASH = {
 };
 
 let lastTest = null;
+
+const KIND = { personal: 'personal chat', group: 'group', command: 'command' };
+const when = (ms) => new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function repliesCard() {
+  const list = recentReplies();
+  if (!list.length) return '<p class="muted">No auto replies yet.</p>';
+  return `<p class="muted">Last ${list.length} replies, newest first. <a href="/" style="color:#22c55e">Refresh</a></p><div class="replies">${list.map((r) => `<div class="reply">
+<div class="meta">${esc(when(r.at))} · <span class="pill">${esc(KIND[r.kind] || r.kind)}</span> · <b>${esc(r.chat)}</b>${r.from && r.kind !== 'personal' ? ` · ${esc(r.from)}` : ''}</div>
+<p class="in">↘ ${esc(r.incoming)}</p><p class="out">🤖 ${esc(r.reply)}</p></div>`).join('')}</div>`;
+}
 
 function statusCard(state) {
   if (state.status === 'connected') {
@@ -183,10 +197,11 @@ function dashboard(state, flash, errors) {
 ${text ? `<div class="msg ${kind}">${esc(text)}</div>` : ''}
 ${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` : ''}
 <section class="card"><h2>WhatsApp</h2><div id="status">${statusCard(state)}</div></section>
+<section class="card"><h2>Auto replies</h2>${repliesCard()}</section>
 <section class="card"><h2>AI</h2>
 <p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
 ${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
-<form method="post" action="/test" class="row"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}" style="flex:1;min-width:200px"><button class="ghost">Test an "aatma" reply</button></form>
+<form method="post" action="/test" class="row"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}" style="flex:1;min-width:200px"><button class="ghost">Test an auto-reply</button></form>
 ${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms with the settings saved at the time</p>` : ''}
 ${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger">Remove API key</button></form>' : ''}</section>
 <form method="post" action="/settings">

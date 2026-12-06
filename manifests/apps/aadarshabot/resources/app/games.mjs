@@ -27,24 +27,18 @@ export const JOKES = [
 ];
 
 export const MENTION_LINES = [
-  'ओइ! आदर्श दाइको नाम लियौ? उहाँ अहिले मोमो खाँदै हुनुहुन्छ, डिस्टर्ब नगर 🥟😤',
-  'आदर्श दाइ अहिले बिजी हुनुहुन्छ — सायद Kubernetes सँग झगडा गर्दै हुनुहुन्छ 🐳⚔️',
-  'Aadarsha दाइ? उहाँ त legend हो legend! म उहाँको PA बोट, के सेवा गरूँ? 😎🤖',
-  'आदर्श दाइको नाम लिएपछि एउटा जोक फ्री: WiFi बिनाको नेपाली = ब्याट्री बिनाको रिमोट 📺😂',
-  'हल्ला नगर! आदर्श दाइ ध्यान गर्दै हुनुहुन्छ... मतलब सुत्दै हुनुहुन्छ 😴🧘',
-  'आदर्श दाइ भन्नुहुन्छ: "म आउँदैछु" — नेपाली समयअनुसार, मतलब २ घण्टापछि ⏳😂',
-  'दाइको नाम लिँदा पहिले चिया अफर गर्नुपर्छ, नियम हो नियम ☕🙏',
-  'आदर्श दाइ अहिले offline, तर उहाँको स्वैग 24/7 online छ 🔥🕶️',
+  'आदर्श दाइ अहिले व्यस्त हुनुहुन्छ, पछि जवाफ दिनुहुन्छ 🙏',
+  'दाइ अहिले अनलाइन हुनुहुन्न, म्यासेज देखेपछि जवाफ दिनुहुन्छ।',
+  'नमस्ते! दाइ छिट्टै जवाफ दिनुहुन्छ 🙂',
+  'Dada aile busy hunuhuncha, pachi reply garnuhuncha 🙏',
 ];
 
-// Fallbacks for the away message when Gemini is unavailable. Statements, not jokes.
+// Fallbacks for the auto-reply when Gemini is unavailable.
 export const AWAY_LINES = [
-  'दाइ अहिले chill मोडमा हुनुहुन्छ 😎 म उहाँको आत्मा हुँ, म्यासेज सुरक्षित राखेको छु, दाइ फर्किएपछि जवाफ आउँछ 👻',
-  'Dada aile chill ma xa 🛋️ Ma dada ko aatma ho, message pugyo, dada le pachi reply garcha 👻✌️',
-  'दाइको शरीर अहिले सोफामा छ, आत्मा म यहाँ ड्युटीमा छु 👻 तपाईंको म्यासेज दाइसम्म पुर्याउँछु!',
-  'Dada aile offline mode ma tapasya gardai hunuhuncha 🧘 ma unko digital aatma, message note gariyo 📝',
-  'दाइ अहिले आफ्नै संसारमा हराउनुभएको छ 🌌 म उहाँको आत्मा, तपाईंलाई भन्न आएँ: दाइ छिट्टै फर्किनुहुन्छ 👻',
-  'Dada ko phone yahi cha, tara dada ko mann kahi aru cha 😌 ma dada ko aatma, reply pachi aaucha hai 👻',
+  'दाइ अहिले व्यस्त हुनुहुन्छ, पछि जवाफ दिनुहुन्छ 🙏',
+  'Dada aile busy hunuhuncha, pachi reply garnuhuncha 🙏',
+  'म्यासेज पुग्यो। दाइ फुर्सद भएपछि जवाफ दिनुहुन्छ 🙂',
+  'Message pugyo, dada le chhitto reply garnuhuncha 🙂',
 ];
 
 export const DM_LINES = [

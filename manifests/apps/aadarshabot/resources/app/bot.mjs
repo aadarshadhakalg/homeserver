@@ -16,6 +16,7 @@ import makeWASocket, {
 import pino from 'pino';
 import { awayMessage, funnyReply, llmEnabled } from './brain.mjs';
 import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
+import { logReply } from './replies.mjs';
 import { settings } from './settings.mjs';
 import { startWeb } from './web.mjs';
 
@@ -77,8 +78,29 @@ async function reply(chatId, text, quoted) {
   }
 }
 
+// Who a reply went to, for the dashboard log: the group's name, or the person's number.
+const groupNames = new Map(); // group jid -> subject
+async function chatLabel(key) {
+  const chatId = key.remoteJid;
+  if (chatId.endsWith('@g.us')) {
+    if (!groupNames.has(chatId)) {
+      const subject = await sock.groupMetadata(chatId).then((g) => g.subject).catch(() => null);
+      if (subject) groupNames.set(chatId, subject);
+      return subject || 'group';
+    }
+    return groupNames.get(chatId);
+  }
+  // Baileys 7 may name the chat by LID; the phone number is then in remoteJidAlt.
+  const pn = [key.remoteJid, key.remoteJidAlt].find((j) => j?.endsWith('@s.whatsapp.net'));
+  return pn ? `+${pn.split('@')[0]}` : chatId.split('@')[0];
+}
+
+async function logged(kind, m, incoming, out) {
+  logReply({ kind, chat: await chatLabel(m.key), from: m.key.fromMe ? 'you' : m.pushName || '', incoming, reply: out });
+}
+
 // ---------------------------------------------------------------- away replies
-// In one-to-one chats the bot sends one "dada ko aatma" line after awayAfterSec (0 = instant)
+// In one-to-one chats the bot sends one short auto-reply after awayAfterSec (0 = instant)
 // unless Aadarsha replies first. His own reply (from any device) cancels it and resets the
 // cooldown; one line covers a whole unanswered stretch so nobody gets spammed.
 const away = new Map(); // chat key -> { keys, timer, sentAt }
@@ -95,7 +117,7 @@ function ownerReplied(key) {
   }
 }
 
-function startAwayTimer(m, chatId) {
+function startAwayTimer(m, chatId, text) {
   const keys = chatKeys(m.key);
   const existing = keys.map((k) => away.get(k)).find(Boolean);
   if (existing && (existing.timer || Date.now() - existing.sentAt < settings().awayCooldownMin * 60_000)) return;
@@ -106,6 +128,7 @@ function startAwayTimer(m, chatId) {
     const out = (await awayMessage({ history: history.get(chatId) || [] })) || randomAwayLine();
     pushHistory(chatId, 'बोट', out);
     await reply(chatId, out);
+    await logged('personal', m, text || '(voice/photo/sticker)', out);
   }, settings().awayAfterSec * 1000);
   for (const k of keys) away.set(k, st);
 }
@@ -120,7 +143,7 @@ async function onMessage(m, live) {
   if (!m.message || sent.has(m.key.id) || !isRealMessage(m.message)) return;
 
   const isGroup = chatId.endsWith('@g.us');
-  // Aadarsha answered this chat himself (text, voice note, sticker...): the aatma stands down.
+  // Aadarsha answered this chat himself (text, voice note, sticker...): the auto-reply stands down.
   if (m.key.fromMe && !isGroup) ownerReplied(m.key);
   if (!live) return; // offline backlog: only used to cancel timers, never answered
 
@@ -136,12 +159,13 @@ async function onMessage(m, live) {
   const gameReply = text.trim() ? handleGame(chatId, text, name) : null;
   if (gameReply) {
     pushHistory(chatId, 'बोट', gameReply);
-    return reply(chatId, gameReply, m);
+    await reply(chatId, gameReply, m);
+    return logged('command', m, text, gameReply);
   }
   if (m.key.fromMe) return;
 
   // 2. One-to-one chats: wait to see if Aadarsha replies.
-  if (!isGroup) return settings().dmAway ? startAwayTimer(m, chatId) : undefined;
+  if (!isGroup) return settings().dmAway ? startAwayTimer(m, chatId, text) : undefined;
 
   // 3. Groups: answer only when called.
   if (!text.trim() || !settings().groupReplies) return;
@@ -158,7 +182,8 @@ async function onMessage(m, live) {
   const generated = await funnyReply({ history: history.get(chatId) || [] });
   const out = generated || randomMentionLine();
   pushHistory(chatId, 'बोट', out);
-  return reply(chatId, out, m);
+  await reply(chatId, out, m);
+  return logged('group', m, text, out);
 }
 
 async function start() {

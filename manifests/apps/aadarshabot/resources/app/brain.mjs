@@ -69,7 +69,7 @@ export async function funnyReply({ history }) {
   return text ? text.slice(0, 1000) : null;
 }
 
-// Personal chats: the bot speaks as Aadarsha's "aatma". A random scene plus the last few
+// Personal chats: a short auto-reply on Aadarsha's behalf. A random scene plus the last few
 // lines it sent keep each one new.
 const recentAway = [];
 
@@ -88,7 +88,7 @@ export async function awayMessage({ history }) {
   return text.slice(0, 600);
 }
 
-// Dashboard "test" button: one away line for a made-up message, without touching history.
+// Dashboard "test" button: one auto-reply for a made-up message, without touching history.
 export async function testReply(sample) {
   const started = Date.now();
   const text = await awayMessage({ history: [{ name: 'Test', text: sample || 'k cha dai?' }] });
