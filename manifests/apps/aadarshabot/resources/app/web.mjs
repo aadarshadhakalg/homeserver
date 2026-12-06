@@ -119,7 +119,15 @@ code.pair{font-size:1.8rem;letter-spacing:.3rem;color:#facc15}.pill{display:inli
 .pill.on{background:#14532d;color:#bbf7d0}.pill.off{background:#4c0519;color:#fecdd3}pre{white-space:pre-wrap;margin:.5rem 0 0}
 .login{max-width:360px;margin:12vh auto 0}
 .reply{border-top:1px solid #1e2b45;padding:.7rem 0}.reply:first-of-type{border-top:0}.reply .meta{font-size:.8rem;color:#7c8aa5}
-.reply .in{color:#94a3b8;margin:.3rem 0 0}.reply .out{margin:.2rem 0 0}.replies{max-height:28rem;overflow-y:auto}`;
+.reply .in{color:#94a3b8;margin:.3rem 0 0}.reply .out{margin:.2rem 0 0}.replies{max-height:28rem;overflow-y:auto}
+.row input{flex:1;min-width:0}.phone{max-width:220px}a{color:#22c55e}img.qr{display:block}
+p,pre,.reply,label{overflow-wrap:anywhere}
+@media (max-width:560px){
+body{padding:1rem .6rem}h1{font-size:1.2rem}.card{padding:1rem .85rem;border-radius:12px}
+input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px}
+.row{flex-direction:column;align-items:stretch}.row button,.row input,.phone{width:100%;max-width:none}
+.top button{padding:.5rem .8rem}.qr{max-width:100%}code.pair{font-size:1.4rem;letter-spacing:.15rem}
+.replies{max-height:none}.login{margin-top:6vh}}`;
 
 const page = (title, body, script = '') => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
@@ -150,7 +158,7 @@ const when = (ms) => new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kath
 function repliesCard() {
   const list = recentReplies();
   if (!list.length) return '<p class="muted">No auto replies yet.</p>';
-  return `<p class="muted">Last ${list.length} replies, newest first. <a href="/" style="color:#22c55e">Refresh</a></p><div class="replies">${list.map((r) => `<div class="reply">
+  return `<p class="muted">Last ${list.length} replies, newest first. <a href="/">Refresh</a></p><div class="replies">${list.map((r) => `<div class="reply">
 <div class="meta">${esc(when(r.at))} · <span class="pill">${esc(KIND[r.kind] || r.kind)}</span> · <b>${esc(r.chat)}</b>${r.from && r.kind !== 'personal' ? ` · ${esc(r.from)}` : ''}</div>
 <p class="in">↘ ${esc(r.incoming)}</p><p class="out">🤖 ${esc(r.reply)}</p></div>`).join('')}</div>`;
 }
@@ -163,7 +171,7 @@ function statusCard(state) {
   return `<p><span class="pill off">${esc(state.status)}</span></p>
 ${state.qrImg ? `<p>WhatsApp Business → Settings → <b>Linked devices</b> → <b>Link a device</b>, then scan:</p><img class="qr" src="${state.qrImg}" alt="WhatsApp QR code">` : ''}
 ${state.pairingCode ? `<p>Or enter this code on your phone (Link with phone number instead):</p><code class="pair">${esc(state.pairingCode)}</code>` : ''}
-<form method="post" action="/pair" class="row"><input name="phone" type="text" inputmode="numeric" placeholder="9779812345678" style="max-width:220px" required><button class="ghost">Get pairing code</button></form>
+<form method="post" action="/pair" class="row"><input name="phone" type="text" inputmode="numeric" placeholder="9779812345678" class="phone" required><button class="ghost">Get pairing code</button></form>
 <p class="muted">Pairing code: country code + number, digits only. This card refreshes itself.</p>`;
 }
 
@@ -201,7 +209,7 @@ ${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` 
 <section class="card"><h2>AI</h2>
 <p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
 ${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
-<form method="post" action="/test" class="row"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}" style="flex:1;min-width:200px"><button class="ghost">Test an auto-reply</button></form>
+<form method="post" action="/test" class="row"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}"><button class="ghost">Test an auto-reply</button></form>
 ${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms with the settings saved at the time</p>` : ''}
 ${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger">Remove API key</button></form>' : ''}</section>
 <form method="post" action="/settings">
