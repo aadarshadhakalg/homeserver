@@ -13,7 +13,7 @@ import {
 } from './memory.mjs';
 import { recentReplies } from './replies.mjs';
 import {
-  FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, settings, updateFromForm,
+  FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, setSwitch, settings, updateFromForm,
 } from './settings.mjs';
 
 const SESSION_DAYS = 7;
@@ -33,6 +33,23 @@ function sessionKey() {
 }
 const KEY = sessionKey();
 const sign = (exp) => crypto.createHmac('sha256', KEY).update(`${exp}.${passwordFingerprint()}`).digest('base64url');
+
+// The phone app's bearer tokens: same key and password fingerprint as cookies (a password
+// change signs the app out too), but a different signed prefix so a token can't be used as a
+// cookie or the other way round.
+const TOKEN_DAYS = 90;
+const signToken = (exp) => crypto.createHmac('sha256', KEY).update(`api.${exp}.${passwordFingerprint()}`).digest('base64url');
+const makeToken = () => {
+  const exp = Date.now() + TOKEN_DAYS * 86_400_000;
+  return { token: `${exp}.${signToken(exp)}`, expiresAt: exp };
+};
+function tokenOk(req) {
+  const m = /^Bearer (\d+)\.([\w-]+)$/.exec(req.headers.authorization || '');
+  if (!m || Number(m[1]) < Date.now()) return false;
+  const want = Buffer.from(signToken(m[1]));
+  const got = Buffer.from(m[2]);
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
+}
 
 function makeSession() {
   const exp = Date.now() + SESSION_DAYS * 86_400_000;
@@ -279,6 +296,85 @@ ${groups.map((g) => `<section class="card"><h2>${esc(g)}</h2>${FIELDS.filter((f)
   return page('Aadarsha bot', body, state.status === 'connected' ? '' : script);
 }
 
+// ---------------------------------------------------------------- JSON API for the phone app
+// Bearer-token only, never cookies, so a browser on another site can't drive it: it can't set
+// Authorization or a JSON content type without a CORS preflight, and no CORS headers are sent.
+const SWITCHES = ['dmAway', 'groupReplies', 'memoryReplies'];
+
+async function handleApi(req, res, url, { state, onDraft }) {
+  const json = (code, body) => {
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.end(JSON.stringify(body));
+  };
+  const body = async () => {
+    if (!(req.headers['content-type'] || '').startsWith('application/json')) throw Object.assign(new Error('JSON body required'), { code: 415 });
+    let data = '';
+    for await (const c of req) {
+      data += c;
+      if (data.length > 16_000) throw Object.assign(new Error('body too large'), { code: 413 });
+    }
+    return data ? JSON.parse(data) : {};
+  };
+  try {
+    if (url.pathname === '/api/login' && req.method === 'POST') {
+      const ip = clientIp(req);
+      if (lockedOut(ip)) return json(429, { error: 'Too many failed attempts. Try again in 15 minutes.' });
+      if (!loginConfigured()) return json(503, { error: 'No admin password is configured.' });
+      const b = await body();
+      if (checkPassword(b.user, b.password)) {
+        failures.delete(ip);
+        return json(200, makeToken());
+      }
+      recordFailure(ip);
+      await new Promise((r) => setTimeout(r, 800));
+      return json(401, { error: 'Wrong username or password.' });
+    }
+    if (!tokenOk(req)) return json(401, { error: 'Sign in again.' });
+
+    const s = settings();
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /api/overview') {
+      const u = usage();
+      const contacts = memoryConfigured() ? await listContacts() : [];
+      return json(200, {
+        whatsapp: { status: state.status, me: state.me ? `+${state.me.split('@')[0]}` : null, lastError: state.lastError },
+        gemini: { on: llmEnabled(), usedThisHour: u.usedThisHour, maxPerHour: s.maxLlmPerHour, lastError: lastAiError },
+        memory: { configured: memoryConfigured(), ok: memoryStatus.ok, error: memoryStatus.error, contacts: contacts.length },
+        switches: Object.fromEntries(SWITCHES.map((k) => [k, Boolean(s[k])])),
+        drafts: recentDrafts().slice(0, 30),
+        replies: recentReplies().slice(0, 30),
+      });
+    }
+    if (route === 'GET /api/contacts') {
+      const [contacts, projects, counts] = await Promise.all([listContacts(), listProjects(), messageCounts()]);
+      return json(200, { memoryOk: memoryStatus.ok, contacts: contacts.map((c) => ({ ...c, messages: counts[c.id] || 0 })), projects });
+    }
+    if (route === 'POST /api/contacts') {
+      const err = await saveContact(await body());
+      return err ? json(400, { error: err }) : json(200, { ok: true });
+    }
+    if (route === 'POST /api/projects') {
+      const err = await saveProject(await body());
+      return err ? json(400, { error: err }) : json(200, { ok: true });
+    }
+    if (route === 'POST /api/switch') {
+      const b = await body();
+      if (!SWITCHES.includes(b.key) || !setSwitch(b.key, b.value)) return json(400, { error: 'Unknown switch.' });
+      return json(200, { ok: true });
+    }
+    const draft = /^\/api\/drafts\/(\d+)\/(send|skip)$/.exec(url.pathname);
+    if (draft && req.method === 'POST') {
+      const b = await body();
+      const msg = await onDraft(Number(draft[1]), draft[2], typeof b.text === 'string' && b.text.trim() ? b.text.slice(0, 4000) : undefined);
+      const ok = msg.startsWith('✅') || msg.startsWith('🗑');
+      return json(ok ? 200 : 409, ok ? { ok, message: msg } : { error: msg });
+    }
+    return json(404, { error: 'not found' });
+  } catch (err) {
+    return json(err.code || 400, { error: err.message || 'bad request' });
+  }
+}
+
 export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft }) {
   const withQr = async () => ({ ...state, qrImg: state.qr ? await QRCode.toDataURL(state.qr, { margin: 1, width: 280 }) : null });
 
@@ -300,6 +396,7 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
     try {
       const url = new URL(req.url, 'http://x');
       if (url.pathname === '/healthz') return send(200, state.status, { 'content-type': 'text/plain' });
+      if (url.pathname.startsWith('/api/')) return handleApi(req, res, url, { state, onDraft });
 
       if (req.method === 'POST' && !sameOrigin(req, publicHost)) return send(403, 'forbidden');
 

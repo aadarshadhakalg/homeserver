@@ -187,3 +187,12 @@ function safeEqual(a, b) {
   const hb = crypto.createHash('sha256').update(String(b)).digest();
   return crypto.timingSafeEqual(ha, hb);
 }
+
+// The app's switches: on/off settings only, by key. Returns false for anything else.
+export function setSwitch(key, value) {
+  const f = FIELDS.find((x) => x.key === key && x.type === 'bool');
+  if (!f) return false;
+  saved = { ...saved, [key]: Boolean(value) };
+  persist();
+  return true;
+}
