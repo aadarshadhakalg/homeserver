@@ -9,7 +9,7 @@ import QRCode from 'qrcode';
 import { lastAiError, llmEnabled, testReply, usage } from './brain.mjs';
 import { recentDrafts } from './drafts.mjs';
 import {
-  deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryStatus, messageCounts, saveContact, saveProject,
+  deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveProject,
 } from './memory.mjs';
 import { recentReplies } from './replies.mjs';
 import {
@@ -346,8 +346,8 @@ async function handleApi(req, res, url, { state, onDraft }) {
       });
     }
     if (route === 'GET /api/contacts') {
-      const [contacts, projects, counts] = await Promise.all([listContacts(), listProjects(), messageCounts()]);
-      return json(200, { memoryOk: memoryStatus.ok, contacts: contacts.map((c) => ({ ...c, messages: counts[c.id] || 0 })), projects });
+      const [contacts, projects, counts, memory] = await Promise.all([listContacts(), listProjects(), messageCounts(), memoryProjects()]);
+      return json(200, { memoryOk: memoryStatus.ok, contacts: contacts.map((c) => ({ ...c, messages: counts[c.id] || 0 })), projects, memoryProjects: memory });
     }
     if (route === 'POST /api/contacts') {
       const err = await saveContact(await body());

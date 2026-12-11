@@ -230,3 +230,19 @@ export async function projectContext(contact, incoming) {
   }
   return { projects, facts };
 }
+
+// Projects in Aadarsha's memory graph, for the app's project picker: name, how many facts the
+// bot would get (active, not gotchas), and whether a bot project already reads it. "global" is
+// left out: it holds machine-wide notes, not a project anyone works on.
+export async function memoryProjects() {
+  const rows = await run(
+    MEMORY_GRAPH,
+    `MATCH (p:Project) WHERE p.name <> 'global'
+     OPTIONAL MATCH (f:Fact {status: 'active'})-[:ABOUT]->(p)
+     WITH p, sum(CASE WHEN f IS NOT NULL AND f.kind <> 'gotcha' THEN 1 ELSE 0 END) AS facts, count(f) AS total
+     RETURN p.name AS name, facts, total ORDER BY facts DESC, name`,
+    {},
+    { readOnly: true },
+  );
+  return rows || [];
+}
