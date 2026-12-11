@@ -33,6 +33,7 @@ function budgetOk() {
 
 export let lastAiError = null;
 
+// opts: systemInstruction and thinkingLevel override the dashboard defaults for one call.
 async function generate(contents, maxOutputTokens, opts = {}) {
   const ai = getClient();
   if (!ai || !budgetOk()) return null;
@@ -47,7 +48,6 @@ async function generate(contents, maxOutputTokens, opts = {}) {
         thinkingConfig: { thinkingLevel: ThinkingLevel[opts.thinkingLevel || s.thinkingLevel] || ThinkingLevel.MINIMAL },
         maxOutputTokens, // includes thinking tokens on Gemini 3.x
         abortSignal: AbortSignal.timeout(s.aiTimeoutSec * 1000),
-        ...(opts.jsonSchema ? { responseMimeType: 'application/json', responseJsonSchema: opts.jsonSchema } : {}),
       },
     });
     if (response.promptFeedback?.blockReason) return null;
@@ -101,15 +101,19 @@ export async function testReply(sample) {
 // FalkorDB knows about their projects plus the stored conversation, decides whether the last
 // message is a project question, and writes Aadarsha's answer. Returns
 // { relevant, reply, confident } or null when the AI is unavailable.
-const MEMORY_SCHEMA = {
-  type: 'object',
-  properties: {
-    relevant: { type: 'boolean', description: "true if the contact's latest message is about one of their projects and needs a real answer" },
-    reply: { type: 'string', description: 'The WhatsApp reply, written as Aadarsha. Empty when not relevant.' },
-    confident: { type: 'boolean', description: 'true only if the memory/notes/chat actually contain the answer' },
-  },
-  required: ['relevant', 'reply', 'confident'],
-};
+// The JSON shape is asked for in the prompt, not with responseJsonSchema: on gemini-3.5-flash
+// schema mode sometimes hung until the timeout (2026-12-11), while prompted JSON never did.
+const JSON_FORMAT = `Answer with only this JSON object, nothing else:
+{"relevant": true or false (is the latest message about one of their projects and needs a real answer?),
+ "confident": true or false (true only if the memory, notes or chat actually contain the answer),
+ "reply": "the WhatsApp reply, written as Aadarsha; empty when not relevant"}`;
+
+function parseJson(raw) {
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error('no JSON object');
+  return JSON.parse(raw.slice(start, end + 1));
+}
 
 const when = (ms) => (ms ? new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -127,11 +131,13 @@ ${facts.map((f) => `- ${f.text}`).join('\n') || '(nothing stored)'}
 </memory>
 <chat>
 ${chat}
-</chat>`;
-  const raw = await generate(prompt, 3000, { systemInstruction: s.memorySystemPrompt, thinkingLevel: s.memoryThinkingLevel, jsonSchema: MEMORY_SCHEMA });
+</chat>
+
+${JSON_FORMAT}`;
+  const raw = await generate(prompt, 3000, { systemInstruction: s.memorySystemPrompt, thinkingLevel: s.memoryThinkingLevel });
   if (!raw) return null;
   try {
-    const out = JSON.parse(raw);
+    const out = parseJson(raw);
     const reply = String(out.reply || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim().slice(0, 1500);
     return { relevant: Boolean(out.relevant) && Boolean(reply), reply, confident: Boolean(out.confident) };
   } catch {
