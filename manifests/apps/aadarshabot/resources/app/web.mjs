@@ -362,7 +362,7 @@ async function handleApi(req, res, url, { state, onDraft }) {
     }
     if (route === 'POST /api/facts') {
       const out = await saveFact(await body());
-      return out.error ? json(400, out) : json(200, out);
+      return out.error ? json(out.retry ? 503 : 400, out) : json(200, out);
     }
     if (route === 'POST /api/switch') {
       const b = await body();

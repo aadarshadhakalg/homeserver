@@ -258,7 +258,9 @@ export const FACT_KINDS = ['decision', 'gotcha', 'preference', 'reference'];
 export const projectSlug = (s) =>
   String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 
-export async function saveFact({ project, text, kind }) {
+// clientId: set by the phone for facts queued offline, so a retry after a lost response saves once.
+// createdAt: when it was recorded on the phone (ms); used if it's within the last 60 days.
+export async function saveFact({ project, text, kind, clientId, createdAt }) {
   const name = projectSlug(project);
   const body = String(text || '').trim();
   if (!name) return { error: 'Pick a project.' };
@@ -267,14 +269,24 @@ export async function saveFact({ project, text, kind }) {
   if (body.length > 1500) return { error: 'Keep a fact under 1500 characters.' };
   const k = FACT_KINDS.includes(kind) ? kind : 'reference';
   const words = projectSlug(body.split(/\s+/).slice(0, 6).join(' ')).slice(0, 40) || 'note';
-  const key = `${name}/${words}-${Date.now().toString(36)}`;
+  const cid = /^[a-z0-9]{6,32}$/.test(String(clientId || '')) ? String(clientId) : null;
+  const now = Date.now();
+  const at = Number(createdAt);
+  const created = Number.isFinite(at) && at <= now && at > now - 60 * 864e5 ? Math.floor(at) : now;
+  const key = `${name}/${words}-${cid || now.toString(36)}`;
+  // A clientId is looked up first: if that fact exists already (an earlier try got through), return it.
+  if (cid) {
+    const seen = await run(MEMORY_GRAPH, `MATCH (f:Fact) WHERE f.key ENDS WITH $suffix RETURN f.key AS key LIMIT 1`, { suffix: `-${cid}` }, { readOnly: true });
+    if (seen?.length) return { key: seen[0].key, project: seen[0].key.split('/')[0], duplicate: true };
+  }
   const rows = await run(
     MEMORY_GRAPH,
     `MERGE (p:Project {name: $project})
-     CREATE (f:Fact {key: $key, kind: $kind, text: $text, source: 'user', status: 'active', created_at: timestamp(), updated_at: timestamp()})
+     MERGE (f:Fact {key: $key})
+     ON CREATE SET f.kind = $kind, f.text = $text, f.source = 'user', f.status = 'active', f.created_at = $created, f.updated_at = timestamp()
      MERGE (f)-[:ABOUT]->(p)
      RETURN f.key AS key`,
-    { project: name, key, kind: k, text: body },
+    { project: name, key, kind: k, text: body, created },
   );
-  return rows?.length ? { key: rows[0].key, project: name } : { error: 'Could not reach FalkorDB.' };
+  return rows?.length ? { key: rows[0].key, project: name } : { error: 'Could not reach FalkorDB.', retry: true };
 }
