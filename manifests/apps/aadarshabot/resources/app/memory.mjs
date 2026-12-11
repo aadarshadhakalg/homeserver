@@ -246,3 +246,35 @@ export async function memoryProjects() {
   );
   return rows || [];
 }
+
+// ---------------------------------------------------------------- facts from the phone app
+// Aadarsha confirms a fact in the app (typed or spoken, tidied by the on-device LLM) and it is
+// written to his memory graph with the same schema Claude uses:
+//   (:Fact {key, kind, text, source, status, created_at, updated_at})-[:ABOUT]->(:Project {name})
+// key is "<project>/<slug>"; source is 'user' because he said it. This is the only write the bot
+// makes to the memory graph, and only from the signed-in app.
+export const FACT_KINDS = ['decision', 'gotcha', 'preference', 'reference'];
+
+export const projectSlug = (s) =>
+  String(s || '').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+export async function saveFact({ project, text, kind }) {
+  const name = projectSlug(project);
+  const body = String(text || '').trim();
+  if (!name) return { error: 'Pick a project.' };
+  if (name === 'global') return { error: '"global" is for machine-wide notes; pick a project.' };
+  if (body.length < 5) return { error: 'The fact is too short.' };
+  if (body.length > 1500) return { error: 'Keep a fact under 1500 characters.' };
+  const k = FACT_KINDS.includes(kind) ? kind : 'reference';
+  const words = projectSlug(body.split(/\s+/).slice(0, 6).join(' ')).slice(0, 40) || 'note';
+  const key = `${name}/${words}-${Date.now().toString(36)}`;
+  const rows = await run(
+    MEMORY_GRAPH,
+    `MERGE (p:Project {name: $project})
+     CREATE (f:Fact {key: $key, kind: $kind, text: $text, source: 'user', status: 'active', created_at: timestamp(), updated_at: timestamp()})
+     MERGE (f)-[:ABOUT]->(p)
+     RETURN f.key AS key`,
+    { project: name, key, kind: k, text: body },
+  );
+  return rows?.length ? { key: rows[0].key, project: name } : { error: 'Could not reach FalkorDB.' };
+}

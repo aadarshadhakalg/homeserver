@@ -9,7 +9,7 @@ import QRCode from 'qrcode';
 import { lastAiError, llmEnabled, testReply, usage } from './brain.mjs';
 import { recentDrafts } from './drafts.mjs';
 import {
-  deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveProject,
+  deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
 } from './memory.mjs';
 import { recentReplies } from './replies.mjs';
 import {
@@ -356,6 +356,13 @@ async function handleApi(req, res, url, { state, onDraft }) {
     if (route === 'POST /api/projects') {
       const err = await saveProject(await body());
       return err ? json(400, { error: err }) : json(200, { ok: true });
+    }
+    if (route === 'GET /api/memory/projects') {
+      return json(200, { projects: await memoryProjects() });
+    }
+    if (route === 'POST /api/facts') {
+      const out = await saveFact(await body());
+      return out.error ? json(400, out) : json(200, out);
     }
     if (route === 'POST /api/switch') {
       const b = await body();
