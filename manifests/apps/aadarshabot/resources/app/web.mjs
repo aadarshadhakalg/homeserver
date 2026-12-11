@@ -7,6 +7,10 @@ import http from 'node:http';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { lastAiError, llmEnabled, testReply, usage } from './brain.mjs';
+import { recentDrafts } from './drafts.mjs';
+import {
+  deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryStatus, messageCounts, saveContact, saveProject,
+} from './memory.mjs';
 import { recentReplies } from './replies.mjs';
 import {
   FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, settings, updateFromForm,
@@ -148,11 +152,16 @@ const FLASH = {
   paired: ['ok', 'Pairing code requested. It appears in the WhatsApp card.'],
   pwshort: ['err', 'New password must be at least 10 characters, and both boxes must match.'],
   pwwrong: ['err', 'Current password is wrong.'],
+  contact: ['ok', 'Contact saved.'],
+  contactdel: ['ok', 'Contact and their stored messages deleted.'],
+  project: ['ok', 'Project saved.'],
+  projectdel: ['ok', 'Project deleted.'],
 };
 
 let lastTest = null;
+let lastDraftResult = null;
 
-const KIND = { personal: 'personal chat', group: 'group', command: 'command' };
+const KIND = { personal: 'personal chat', group: 'group', command: 'command', memory: 'from memory' };
 const when = (ms) => new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function repliesCard() {
@@ -161,6 +170,49 @@ function repliesCard() {
   return `<p class="muted">Last ${list.length} replies, newest first. <a href="/">Refresh</a></p><div class="replies">${list.map((r) => `<div class="reply">
 <div class="meta">${esc(when(r.at))} · <span class="pill">${esc(KIND[r.kind] || r.kind)}</span> · <b>${esc(r.chat)}</b>${r.from && r.kind !== 'personal' ? ` · ${esc(r.from)}` : ''}</div>
 <p class="in">↘ ${esc(r.incoming)}</p><p class="out">🤖 ${esc(r.reply)}</p></div>`).join('')}</div>`;
+}
+
+function draftsCard() {
+  const list = recentDrafts().slice(0, 15);
+  if (!list.length) return '<p class="muted">No drafts yet. Drafts for tagged contacts also arrive in your WhatsApp "Message yourself" chat.</p>';
+  return `<div class="replies">${list.map((d) => `<div class="reply">
+<div class="meta">#${d.id} · ${esc(when(d.at))} · <b>${esc(d.contactName)}</b>${d.projects ? ` · ${esc(d.projects)}` : ''} · <span class="pill ${d.status === 'pending' ? 'on' : ''}">${esc(d.status)}</span></div>
+<p class="in">↘ ${esc(d.incoming)}</p>
+${d.status === 'pending'
+    ? `<form method="post" action="/draft"><input type="hidden" name="id" value="${d.id}"><textarea name="text" style="min-height:5rem">${esc(d.text)}</textarea>
+<div class="row"><button name="action" value="send">Send</button><button name="action" value="skip" class="ghost">Skip</button></div></form>`
+    : `<p class="out">🤖 ${esc(d.sentText || d.text)}</p>`}</div>`).join('')}</div>`;
+}
+
+async function contactsCard() {
+  if (!memoryConfigured()) return '<p class="muted">FalkorDB is not configured (FALKORDB_HOST).</p>';
+  const [contacts, projects, counts] = await Promise.all([listContacts(), listProjects(), messageCounts()]);
+  const status = memoryStatus.ok ? '<span class="pill on">FalkorDB connected</span>' : `<span class="pill off">FalkorDB unreachable</span> <span class="muted">${esc(memoryStatus.error || '')}</span>`;
+  const contactRows = contacts.map((c) => `<div class="reply">
+<div class="meta"><b>${esc(c.name || '(no name)')}</b>${c.phone ? ` · +${esc(c.phone)}` : ' · matched by WhatsApp name'} · <span class="pill ${c.mode === 'auto' ? 'on' : ''}">${c.mode === 'auto' ? 'auto-send' : 'draft for me'}</span> · ${counts[c.id] || 0} messages stored</div>
+<p class="in">Projects: ${esc(c.projects.join(', ') || 'none')}${c.notes ? ` · ${esc(c.notes)}` : ''}</p>
+<form method="post" action="/contact-delete" class="row"><input type="hidden" name="id" value="${esc(c.id)}"><button class="danger">Delete contact and messages</button></form></div>`).join('');
+  const projectRows = projects.map((p) => `<div class="reply">
+<div class="meta"><b>${esc(p.name)}</b> · reads memory projects: ${esc(p.aliases || p.name.toLowerCase())} · ${p.contacts} contacts</div>
+${p.notes ? `<p class="in">${esc(p.notes)}</p>` : ''}
+<form method="post" action="/project-delete" class="row"><input type="hidden" name="name" value="${esc(p.name)}"><button class="danger">Delete project</button></form></div>`).join('');
+  return `<p>${status}</p>
+<h2 style="margin-top:1rem">Contacts</h2>${contactRows || '<p class="muted">No contacts yet.</p>'}
+<form method="post" action="/contact"><h2 style="margin-top:1rem">Add or update a contact</h2>
+<label for="c_phone">Phone (country code + number)</label><input id="c_phone" name="phone" type="text" inputmode="numeric" placeholder="9779812345678">
+<label for="c_name">Name (if no phone: their WhatsApp name, exactly)</label><input id="c_name" name="name" type="text" placeholder="Pradeep Gurung">
+<label for="c_projects">Projects (comma separated)</label><input id="c_projects" name="projects" type="text" placeholder="Beema365, Beemasamiti">
+<label for="c_mode">When they ask about a project</label><select id="c_mode" name="mode"><option value="draft">Send me a draft to approve</option><option value="auto">Auto-send the reply</option></select>
+<p class="help">Auto-send only works for contacts with a phone number, and only when the answer is in memory; otherwise you get a draft.</p>
+<label for="c_notes">Notes about this contact (the AI sees these)</label><textarea id="c_notes" name="notes" style="min-height:5rem" placeholder="Client contact at ... Prefers Roman Nepali."></textarea>
+<div class="row"><button>Save contact</button></div></form>
+<h2 style="margin-top:1.4rem">Projects</h2>${projectRows || '<p class="muted">No projects yet.</p>'}
+<form method="post" action="/project"><h2 style="margin-top:1rem">Add or update a project</h2>
+<label for="p_name">Project name</label><input id="p_name" name="name" type="text" placeholder="Beema365" required>
+<label for="p_aliases">Memory graph projects to read (comma separated)</label><input id="p_aliases" name="aliases" type="text" placeholder="beemasamiti, beema-api">
+<p class="help">Names of Project nodes in your FalkorDB "memory" graph. Their active facts (except debugging gotchas) are given to the AI.</p>
+<label for="p_notes">What the bot may tell contacts about it</label><textarea id="p_notes" name="notes" style="min-height:7rem" placeholder="Status, timelines, prices you've already agreed, who to contact..."></textarea>
+<div class="row"><button>Save project</button></div></form>`;
 }
 
 function statusCard(state) {
@@ -196,16 +248,18 @@ function field(f, s) {
   }
 }
 
-function dashboard(state, flash, errors) {
+async function dashboard(state, flash, errors) {
   const s = settings();
   const groups = [...new Set(FIELDS.map((f) => f.group))];
   const u = usage();
-  const [kind, text] = FLASH[flash] || [];
+  const [kind, text] = flash === 'draft' && lastDraftResult ? [lastDraftResult.startsWith('✅') || lastDraftResult.startsWith('🗑') ? 'ok' : 'err', lastDraftResult] : FLASH[flash] || [];
   const body = `<div class="top"><h1>🤖 आदर्शको बोट</h1><form method="post" action="/logout"><button class="ghost">Sign out</button></form></div>
 ${text ? `<div class="msg ${kind}">${esc(text)}</div>` : ''}
 ${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` : ''}
 <section class="card"><h2>WhatsApp</h2><div id="status">${statusCard(state)}</div></section>
+<section class="card"><h2>Drafts from memory</h2>${draftsCard()}</section>
 <section class="card"><h2>Auto replies</h2>${repliesCard()}</section>
+<section class="card"><h2>Contacts &amp; projects</h2>${await contactsCard()}</section>
 <section class="card"><h2>AI</h2>
 <p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
 ${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
@@ -225,7 +279,7 @@ ${groups.map((g) => `<section class="card"><h2>${esc(g)}</h2>${FIELDS.filter((f)
   return page('Aadarsha bot', body, state.status === 'connected' ? '' : script);
 }
 
-export function startWeb({ port, publicHost, state, onPair, onUnlink }) {
+export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft }) {
   const withQr = async () => ({ ...state, qrImg: state.qr ? await QRCode.toDataURL(state.qr, { margin: 1, width: 280 }) : null });
 
   const server = http.createServer(async (req, res) => {
@@ -268,7 +322,7 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink }) {
 
       if (!signedIn(req)) return req.method === 'GET' && url.pathname === '/' ? redirect('/login') : send(401, 'sign in first');
 
-      if (req.method === 'GET' && url.pathname === '/') return send(200, dashboard(await withQr(), url.searchParams.get('m')));
+      if (req.method === 'GET' && url.pathname === '/') return send(200, await dashboard(await withQr(), url.searchParams.get('m')));
       if (req.method === 'GET' && url.pathname === '/status') return send(200, statusCard(await withQr()));
       if (req.method !== 'POST') return send(404, 'not found');
 
@@ -278,7 +332,7 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink }) {
           return redirect('/login', { 'set-cookie': cookieHeader('', 0) });
         case '/settings': {
           const errors = updateFromForm(form);
-          return errors.length ? send(400, dashboard(await withQr(), null, errors)) : redirect('/?m=saved');
+          return errors.length ? send(400, await dashboard(await withQr(), null, errors)) : redirect('/?m=saved');
         }
         case '/clear-key':
           clearApiKey();
@@ -301,6 +355,25 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink }) {
         case '/unlink':
           await onUnlink();
           return redirect('/?m=unlinked');
+        case '/contact': {
+          const err = await saveContact(Object.fromEntries(['phone', 'name', 'projects', 'mode', 'notes'].map((k) => [k, form.get(k) || ''])));
+          return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=contact');
+        }
+        case '/contact-delete':
+          await deleteContact(form.get('id') || '');
+          return redirect('/?m=contactdel');
+        case '/project': {
+          const err = await saveProject({ name: form.get('name'), aliases: form.get('aliases'), notes: form.get('notes') });
+          return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=project');
+        }
+        case '/project-delete':
+          await deleteProject(form.get('name') || '');
+          return redirect('/?m=projectdel');
+        case '/draft': {
+          const out = await onDraft(Number(form.get('id')), form.get('action'), (form.get('text') || '').replace(/\r\n/g, '\n'));
+          lastDraftResult = out;
+          return redirect('/?m=draft');
+        }
         default:
           return send(404, 'not found');
       }

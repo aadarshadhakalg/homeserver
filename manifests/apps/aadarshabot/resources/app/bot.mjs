@@ -14,8 +14,10 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { awayMessage, funnyReply, llmEnabled } from './brain.mjs';
+import { awayMessage, funnyReply, llmEnabled, memoryReply } from './brain.mjs';
+import { addDraft, closeDraft, getDraft, pendingDrafts } from './drafts.mjs';
 import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
+import { matchContact, memoryConfigured, projectContext, recentMessages, storeMessage } from './memory.mjs';
 import { logReply } from './replies.mjs';
 import { settings } from './settings.mjs';
 import { startWeb } from './web.mjs';
@@ -63,6 +65,7 @@ function isMe(jid) {
 }
 
 async function reply(chatId, text, quoted) {
+  if (!sock || state.status !== 'connected') return false;
   try {
     await sock.sendPresenceUpdate('composing', chatId);
     await new Promise((r) => setTimeout(r, 600 + Math.random() * 900)); // look human, and avoid burst sends
@@ -73,8 +76,10 @@ async function reply(chatId, text, quoted) {
     const msg = await sock.sendMessage(chatId, { text }, quoted ? { quoted, messageId } : { messageId });
     remember(msg);
     await sock.sendPresenceUpdate('paused', chatId);
+    return true;
   } catch (err) {
     console.error('send failed', chatId, err?.message || err);
+    return false;
   }
 }
 
@@ -110,10 +115,13 @@ const chatKeys = (key) => [...new Set([key.remoteJid, key.remoteJidAlt].filter(B
 
 function ownerReplied(key) {
   for (const k of chatKeys(key)) {
-    const st = away.get(k);
-    if (!st) continue;
-    clearTimeout(st.timer);
-    for (const kk of st.keys) away.delete(kk);
+    for (const map of [away, memoryJobs]) {
+      const st = map.get(k);
+      if (!st) continue;
+      clearTimeout(st.timer);
+      st.cancelled = true;
+      for (const kk of st.keys) map.delete(kk);
+    }
   }
 }
 
@@ -131,6 +139,130 @@ function startAwayTimer(m, chatId, text) {
     await logged('personal', m, text || '(voice/photo/sticker)', out);
   }, settings().awayAfterSec * 1000);
   for (const k of keys) away.set(k, st);
+}
+
+// ---------------------------------------------------------------- replies from memory
+// Contacts tagged with projects in the dashboard (e.g. Pradeep -> Beema365) get their chats
+// stored in FalkorDB. When they write, the bot waits for the burst of messages to end, asks
+// Gemini for an answer from memory, then either sends it (auto contacts, after a pause Aadarsha
+// can pre-empt by replying) or sends it to Aadarsha's "Message yourself" chat as a draft.
+const memoryJobs = new Map(); // chat key -> { keys, timer, cancelled }
+const chatContact = new Map(); // chat key -> contact, so Aadarsha's replies to name-matched contacts are stored too
+
+const phonesOf = (key) =>
+  [key.remoteJid, key.remoteJidAlt, key.participantAlt].filter((j) => j?.endsWith('@s.whatsapp.net')).map((j) => j.split('@')[0].split(':')[0]);
+
+async function taggedContact(m) {
+  if (!memoryConfigured() || !settings().memoryReplies) return null;
+  const keys = chatKeys(m.key);
+  const found = await matchContact(phonesOf(m.key), m.key.fromMe ? '' : m.pushName);
+  if (found) for (const k of keys) chatContact.set(k, found);
+  return found || (m.key.fromMe ? keys.map((k) => chatContact.get(k)).find(Boolean) : null) || null;
+}
+
+const selfChat = () => jidNormalizedUser(sock?.user?.id);
+const contactLabel = (c) => `${c.name || 'contact'}${c.phone ? ` (+${c.phone})` : ''}`;
+
+function scheduleMemoryReply(m, chatId, contact) {
+  const keys = chatKeys(m.key);
+  const old = keys.map((k) => memoryJobs.get(k)).find(Boolean);
+  if (old) {
+    clearTimeout(old.timer);
+    old.cancelled = true;
+  }
+  const job = { keys, timer: null, cancelled: false };
+  job.timer = setTimeout(() => {
+    job.timer = null;
+    runMemoryReply(m, chatId, contact, job).catch((err) => console.error('memory reply failed', err?.message || err));
+  }, settings().memoryWaitSec * 1000);
+  for (const k of keys) memoryJobs.set(k, job);
+}
+
+async function runMemoryReply(m, chatId, contact, job) {
+  const done = () => {
+    for (const k of job.keys) if (memoryJobs.get(k) === job) memoryJobs.delete(k);
+  };
+  let messages = await recentMessages(contact.id, 30);
+  // FalkorDB unreachable: answer from the in-memory lines of this chat instead.
+  if (!messages.length) messages = (history.get(chatId) || []).map((h) => ({ fromMe: h.name === 'आदर्श', name: h.name, text: h.text }));
+  const unanswered = [];
+  for (let i = messages.length - 1; i >= 0 && !messages[i].fromMe; i--) unanswered.unshift(messages[i].text);
+  const incoming = unanswered.join('\n') || textOf(m.message).text;
+  const { projects, facts } = await projectContext(contact, incoming);
+  const out = await memoryReply({ contact, projects, facts, messages });
+  if (job.cancelled) return; // Aadarsha answered while the model was thinking
+  if (!out?.relevant) {
+    done();
+    return settings().dmAway ? startAwayTimer(m, chatId, incoming) : undefined;
+  }
+
+  // Auto-send only to contacts matched by phone number (a WhatsApp name can be faked), and
+  // only when the model found the answer in memory; anything else becomes a draft.
+  if (contact.mode === 'auto' && !contact.byName && out.confident) {
+    job.timer = setTimeout(async () => {
+      job.timer = null;
+      done();
+      if (job.cancelled) return;
+      if (await reply(chatId, out.reply)) {
+        pushHistory(chatId, 'आदर्श', out.reply);
+        await storeMessage(contact, { fromMe: true, name: 'Aadarsha (bot)', text: out.reply });
+        await logged('memory', m, incoming, out.reply);
+      }
+    }, settings().autoSendAfterSec * 1000);
+    return;
+  }
+
+  done();
+  const projectNames = projects.map((p) => p.name).join(', ');
+  const id = addDraft({ chatId, contactId: contact.id, contactName: contactLabel(contact), projects: projectNames, incoming: incoming.slice(0, 600), text: out.reply });
+  const why = contact.mode === 'auto' ? (contact.byName ? ' (matched by name only, so not auto-sent)' : ' (not sure of the answer, so not auto-sent)') : '';
+  await reply(
+    selfChat(),
+    `📝 *Draft #${id}* for ${contactLabel(contact)}${projectNames ? ` · ${projectNames}` : ''}${why}\n\n` +
+      `They wrote:\n${incoming.slice(0, 600)}\n\nReply:\n${out.reply}\n\n` +
+      `!send ${id} · !edit ${id} <your text> · !skip ${id}`,
+  );
+  if (settings().dmAway) startAwayTimer(m, chatId, incoming);
+}
+
+// Sends a pending draft, as written or with Aadarsha's text instead. Returns a status line.
+export async function sendDraft(id, text) {
+  const d = getDraft(id);
+  if (!d || d.status !== 'pending') return `Draft #${id} is not waiting to be sent.`;
+  const body = String(text ?? d.text).trim();
+  if (!body) return 'Nothing to send.';
+  if (!(await reply(d.chatId, body))) return `Could not send #${id}: WhatsApp is ${state.status}.`;
+  closeDraft(id, 'sent', body);
+  pushHistory(d.chatId, 'आदर्श', body);
+  await storeMessage({ id: d.contactId }, { fromMe: true, name: 'Aadarsha', text: body });
+  logReply({ kind: 'memory', chat: d.contactName, from: 'you', incoming: d.incoming, reply: body });
+  return `✅ Sent #${id} to ${d.contactName}.`;
+}
+
+export function skipDraft(id) {
+  const d = getDraft(id);
+  if (!d || d.status !== 'pending') return `Draft #${id} is not waiting to be sent.`;
+  closeDraft(id, 'skipped');
+  return `🗑️ Skipped #${id}.`;
+}
+
+// Commands Aadarsha types in his own "Message yourself" chat.
+async function draftCommand(text) {
+  const [, cmd, id, rest] = text.trim().match(/^!(send|edit|skip|drafts)\b\s*(\d+)?\s*([\s\S]*)$/i) || [];
+  if (!cmd) return null;
+  switch (cmd.toLowerCase()) {
+    case 'drafts': {
+      const list = pendingDrafts();
+      return list.length ? list.map((d) => `#${d.id} → ${d.contactName}: ${d.text.slice(0, 120)}`).join('\n\n') : 'No drafts waiting.';
+    }
+    case 'send':
+      return id ? sendDraft(id) : 'Usage: !send <number>';
+    case 'edit':
+      return id && rest.trim() ? sendDraft(id, rest) : 'Usage: !edit <number> <your text>';
+    case 'skip':
+      return id ? skipDraft(id) : 'Usage: !skip <number>';
+  }
+  return null;
 }
 
 // Reactions, deletes and key exchanges are not "someone wrote to me".
@@ -151,6 +283,18 @@ async function onMessage(m, live) {
   const name = (m.key.fromMe ? 'आदर्श' : m.pushName) || 'साथी';
   if (text.trim()) pushHistory(chatId, name, text);
 
+  // Draft commands, only in Aadarsha's own "Message yourself" chat.
+  if (m.key.fromMe && isMe(chatId) && text.trim().startsWith('!')) {
+    const out = await draftCommand(text);
+    if (out) return reply(chatId, out, m);
+  }
+
+  // Tagged contacts: keep the conversation (both sides) in FalkorDB.
+  const contact = !isGroup && !isMe(chatId) ? await taggedContact(m) : null;
+  if (contact && text.trim() && !text.trim().startsWith('!')) {
+    await storeMessage(contact, { fromMe: m.key.fromMe, name: m.key.fromMe ? 'Aadarsha' : m.pushName, text });
+  }
+
   // This is the owner's own account: their typed messages arrive as fromMe. Only commands
   // from them count, so the bot doesn't answer everything Aadarsha types.
   if (m.key.fromMe && !text.trim().startsWith('!')) return;
@@ -164,8 +308,13 @@ async function onMessage(m, live) {
   }
   if (m.key.fromMe) return;
 
-  // 2. One-to-one chats: wait to see if Aadarsha replies.
-  if (!isGroup) return settings().dmAway ? startAwayTimer(m, chatId, text) : undefined;
+  // 2. One-to-one chats. Tagged contacts writing text get an answer from memory (which falls
+  // back to the away line when the message isn't about their projects); everyone else gets the
+  // away line, unless Aadarsha replies first.
+  if (!isGroup) {
+    if (contact && text.trim() && llmEnabled()) return scheduleMemoryReply(m, chatId, contact);
+    return settings().dmAway ? startAwayTimer(m, chatId, text) : undefined;
+  }
 
   // 3. Groups: answer only when called.
   if (!text.trim() || !settings().groupReplies) return;
@@ -256,8 +405,9 @@ const server = startWeb({
   onUnlink: async () => {
     if (sock && state.status === 'connected') await sock.logout().catch(() => {});
   },
+  onDraft: (id, action, text) => (action === 'skip' ? skipDraft(id) : sendDraft(id, text)),
 });
-console.log(`gemini ${llmEnabled() ? 'on' : 'off'}`);
+console.log(`gemini ${llmEnabled() ? 'on' : 'off'}, memory ${memoryConfigured() ? 'on' : 'off'}`);
 start().catch((err) => {
   console.error('startup failed', err);
   process.exit(1);

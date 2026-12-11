@@ -33,7 +33,7 @@ function budgetOk() {
 
 export let lastAiError = null;
 
-async function generate(contents, maxOutputTokens) {
+async function generate(contents, maxOutputTokens, opts = {}) {
   const ai = getClient();
   if (!ai || !budgetOk()) return null;
   usedThisHour++;
@@ -43,10 +43,11 @@ async function generate(contents, maxOutputTokens) {
       model: s.geminiModel,
       contents,
       config: {
-        systemInstruction: s.systemPrompt,
-        thinkingConfig: { thinkingLevel: ThinkingLevel[s.thinkingLevel] || ThinkingLevel.MINIMAL },
+        systemInstruction: opts.systemInstruction || s.systemPrompt,
+        thinkingConfig: { thinkingLevel: ThinkingLevel[opts.thinkingLevel || s.thinkingLevel] || ThinkingLevel.MINIMAL },
         maxOutputTokens, // includes thinking tokens on Gemini 3.x
         abortSignal: AbortSignal.timeout(s.aiTimeoutSec * 1000),
+        ...(opts.jsonSchema ? { responseMimeType: 'application/json', responseJsonSchema: opts.jsonSchema } : {}),
       },
     });
     if (response.promptFeedback?.blockReason) return null;
@@ -93,4 +94,48 @@ export async function testReply(sample) {
   const started = Date.now();
   const text = await awayMessage({ history: [{ name: 'Test', text: sample || 'k cha dai?' }] });
   return { text, ms: Date.now() - started, error: text ? null : lastAiError };
+}
+
+// ---------------------------------------------------------------- replies from memory
+// A tagged contact (e.g. a client on Beema365) wrote in a personal chat. The model gets what
+// FalkorDB knows about their projects plus the stored conversation, decides whether the last
+// message is a project question, and writes Aadarsha's answer. Returns
+// { relevant, reply, confident } or null when the AI is unavailable.
+const MEMORY_SCHEMA = {
+  type: 'object',
+  properties: {
+    relevant: { type: 'boolean', description: "true if the contact's latest message is about one of their projects and needs a real answer" },
+    reply: { type: 'string', description: 'The WhatsApp reply, written as Aadarsha. Empty when not relevant.' },
+    confident: { type: 'boolean', description: 'true only if the memory/notes/chat actually contain the answer' },
+  },
+  required: ['relevant', 'reply', 'confident'],
+};
+
+const when = (ms) => (ms ? new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+
+export async function memoryReply({ contact, projects, facts, messages }) {
+  const s = settings();
+  const chat = messages.map((m) => `[${when(m.at)}] ${m.fromMe ? 'Aadarsha' : contact.name || m.name || 'Contact'}: ${m.text}`).join('\n');
+  const prompt = `${s.memoryPrompt}
+
+<contact name="${contact.name || ''}">
+${contact.notes || '(no notes)'}
+</contact>
+${projects.map((p) => `<project name="${p.name}">\n${p.notes || '(no notes)'}\n</project>`).join('\n')}
+<memory>
+${facts.map((f) => `- ${f.text}`).join('\n') || '(nothing stored)'}
+</memory>
+<chat>
+${chat}
+</chat>`;
+  const raw = await generate(prompt, 3000, { systemInstruction: s.memorySystemPrompt, thinkingLevel: s.memoryThinkingLevel, jsonSchema: MEMORY_SCHEMA });
+  if (!raw) return null;
+  try {
+    const out = JSON.parse(raw);
+    const reply = String(out.reply || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim().slice(0, 1500);
+    return { relevant: Boolean(out.relevant) && Boolean(reply), reply, confident: Boolean(out.confident) };
+  } catch {
+    lastAiError = `${new Date().toISOString()} memory reply was not JSON: ${raw.slice(0, 120)}`;
+    return null;
+  }
 }

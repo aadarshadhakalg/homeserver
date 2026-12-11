@@ -64,6 +64,14 @@ spec:
             - { name: GEMINI_MODEL, value: gemini-3.5-flash }
             - { name: GEMINI_THINKING, value: MINIMAL }   # ~3 s replies; LOW took ~8.5 s
             - { name: MAX_LLM_PER_HOUR, value: "120" } # caps the Gemini bill if a group goes wild
+            # Memory replies: tagged contacts' chats go to graph "aadarshabot"; facts are read
+            # (GRAPH.RO_QUERY only) from Aadarsha's "memory" graph. FALKORDB_PASSWORD comes from
+            # aadarshabot-secrets (a copy of falkordb-auth's password). Not FALKORDB_PORT: Kubernetes
+            # service links set *_PORT to tcp://ip:port.
+            - { name: FALKORDB_HOST, value: falkordb.falkordb.svc.cluster.local }
+            - { name: FALKORDB_PORT_NUMBER, value: "6379" }
+            - { name: BOT_GRAPH, value: aadarshabot }
+            - { name: MEMORY_GRAPH, value: memory }
             - { name: HOME, value: /tmp }
           envFrom:
             - secretRef: { name: aadarshabot-secrets, optional: true }
