@@ -205,3 +205,9 @@ export function styleStats() {
 }
 
 export const exportPath = () => PAIRS;
+
+/** Aadarsha's recent replies in these chats, with the lines before them: for learning a profile. */
+export function pairsForChats(chatIds, n = 40) {
+  const hs = new Set(chatIds.map(chatHash));
+  return pairs.filter((p) => hs.has(p.chat) && (p.src === 'me' || p.src === 'draft-edited')).slice(-n);
+}

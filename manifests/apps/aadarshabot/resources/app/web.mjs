@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { keyState, keyStatus, lastAiError, lastAiModel, llmEnabled, refreshStyleProfile, testReply, usage, wakeKey } from './brain.mjs';
+import { keyState, keyStatus, lastAiError, lastAiModel, llmEnabled, refreshStyleProfile, suggestProfile, testReply, usage, wakeKey } from './brain.mjs';
 import { PROVIDERS, listModels, pickModel } from './providers.mjs';
 import { recentDrafts } from './drafts.mjs';
 import {
-  deleteContact, deleteGroup, deleteProject, listContacts, listGroups, listProjects, saveGroup, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
+  deleteContact, deleteGroup, deleteProject, recentMessages, saveContactProfile, listContacts, listGroups, listProjects, saveGroup, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
 } from './memory.mjs';
 import { countingSince, dailyReplies, recentReplies } from './replies.mjs';
-import { exportPath, styleProfile, styleStats } from './style.mjs';
+import { exportPath, pairsForChats, styleProfile, styleStats } from './style.mjs';
 import { clearLocation, lastLocation, setLocation } from './location.mjs';
 import {
   FIELDS, aiKeys, checkPassword, clearApiKey, setAiKeys, loginConfigured, passwordFingerprint, setPassword, setSwitch, settings, updateFromForm,
@@ -221,6 +221,7 @@ const FLASH = {
   contact: ['ok', 'Contact saved.'],
   contactdel: ['ok', 'Contact and their stored messages deleted.'],
   group: ['ok', 'Group saved.'],
+  suggested: ['ok', 'Profile guessed from the chat. Check it under the contact and apply it if it is right.'],
   groupdel: ['ok', 'Group deleted. Its members are still contacts.'],
   project: ['ok', 'Project saved.'],
   projectdel: ['ok', 'Project deleted.'],
@@ -229,6 +230,25 @@ const FLASH = {
 };
 
 let lastTest = null;
+const suggestions = new Map(); // contact id -> last profile guess, shown until applied or replaced
+
+// Guesses a contact's profile from the stored chat (FalkorDB) or, failing that, his replies in
+// the style dataset for their numbers.
+async function learnProfile(id) {
+  const c = (await listContacts()).find((x) => x.id === id);
+  if (!c) return { error: 'Contact not found.' };
+  let lines = (await recentMessages(c.id, 80)).map((m) => ({ fromMe: m.fromMe, text: m.text }));
+  if (lines.filter((l) => l.fromMe).length < 3) {
+    lines = pairsForChats(c.phones.map((p) => `${p}@s.whatsapp.net`), 40).flatMap((p) => [
+      ...(p.ctx || []).map((x) => ({ fromMe: x.r !== 'them', text: x.t })),
+      { fromMe: true, text: p.reply },
+    ]);
+  }
+  const out = await suggestProfile({ name: c.name, lines });
+  if (!out.error) suggestions.set(id, out);
+  return out;
+}
+const REGISTER_LABEL = { hajur: 'hajur', tapai: 'tapai', timi: 'timi', ta: 'ta' };
 let lastDraftResult = null;
 
 const KIND = { personal: 'personal chat', group: 'group', command: 'command', memory: 'from memory', me: 'as you' };
@@ -336,16 +356,28 @@ function contactsView(pp) {
   const contactRows = pp.contacts.map((c) => `<div class="reply person"><div class="av">${initial(c.name)}</div><div class="body">
 <div><b>${esc(c.name || '(no name)')}</b> <span class="muted">${c.phones.length ? c.phones.map((p) => `+${esc(p)}`).join(', ') : 'matched by WhatsApp name'}</span></div>
 <div class="meta"><span class="pill ${c.mode === 'auto' ? 'on' : ''}">${c.mode === 'auto' ? 'auto-send' : 'draft for me'}</span>${c.seesLocation ? ' <span class="pill on">📍 sees location</span>' : ''}${c.groups.map((g) => ` <span class="pill">👥 ${esc(g)}</span>`).join('')} · ${pp.counts[c.id] || 0} messages stored</div>
+${c.relation || c.address || c.register || c.tone || c.gender || c.tags.length ? `<div class="meta" style="margin-top:.3rem">${[c.relation && `<b>${esc(c.relation)}</b>`, c.address && `you call them “${esc(c.address)}”`, c.register && `${esc(REGISTER_LABEL[c.register])}`, c.gender && esc(c.gender), c.tone && esc(c.tone), ...c.tags.map((t) => `#${esc(t)}`)].filter(Boolean).join(' · ')}</div>` : ''}
 <p class="in">${esc(c.projects.join(', ') || 'No projects')}${c.notes ? ` · ${esc(c.notes)}` : ''}</p>
-<div class="row"><button type="button" class="ghost sm" data-edit-contact="${esc(JSON.stringify({ phone: c.phone, phones: c.phones.slice(1).join(', '), name: c.name, projects: c.projects.join(', '), mode: c.mode, notes: c.notes, locationOk: c.locationOk, groups: c.groups.join(', ') }))}">Edit</button>
+${(() => {
+    const sg = suggestions.get(c.id);
+    if (!sg) return '';
+    return `<form method="post" action="/contact-profile" class="msg ok" style="margin:.6rem 0 0"><input type="hidden" name="id" value="${esc(c.id)}">
+<b>Guessed from the chat</b> <span class="muted">(${Math.round(sg.confidence * 100)}% sure)</span><br>
+${[sg.relation && `relation: ${esc(sg.relation)}`, sg.address && `you call them “${esc(sg.address)}”`, sg.register && `you say ${esc(sg.register)}`, sg.gender && esc(sg.gender), sg.tone && `tone: ${esc(sg.tone)}`].filter(Boolean).join(' · ') || 'nothing clear'}
+${sg.why ? `<br><span class="muted">${esc(sg.why)}</span>` : ''}
+${['relation', 'address', 'register', 'gender', 'tone'].map((k) => `<input type="hidden" name="${k}" value="${esc(sg[k] || c[k] || '')}">`).join('')}
+<div class="row" style="margin-top:.5rem"><button class="sm">Apply</button></div></form>`;
+  })()}
+<div class="row"><button type="button" class="ghost sm" data-edit-contact="${esc(JSON.stringify({ phone: c.phone, phones: c.phones.slice(1).join(', '), name: c.name, projects: c.projects.join(', '), mode: c.mode, notes: c.notes, locationOk: c.locationOk, groups: c.groups.join(', '), relation: c.relation, address: c.address, register: c.register, gender: c.gender, tone: c.tone, tags: c.tags.join(', ') }))}">Edit</button>
+<form method="post" action="/contact-suggest" style="margin:0"><input type="hidden" name="id" value="${esc(c.id)}"><button class="ghost sm">Learn from chat</button></form>
 <form method="post" action="/contact-delete" style="margin:0"><input type="hidden" name="id" value="${esc(c.id)}"><button class="danger sm">Delete contact and messages</button></form></div></div></div>`).join('');
   const groupRows = pp.groups.map((g) => {
     const members = pp.contacts.filter((c) => g.members.includes(c.id));
     return `<div class="reply person"><div class="av">👥</div><div class="body">
-<div><b>${esc(g.name)}</b> <span class="muted">· ${members.length} member${members.length === 1 ? '' : 's'}</span></div>
-<div class="meta">${g.locationOk ? '<span class="pill on">📍 sees location</span> · ' : ''}${esc(members.map((c) => c.name || `+${c.phone}`).join(', ') || 'No members yet')}</div>
+<div><b>${esc(g.name)}</b> <span class="muted">· ${members.length + g.numbers.length} ${members.length + g.numbers.length === 1 ? 'person' : 'people'}</span></div>
+<div class="meta">${g.locationOk ? '<span class="pill on">📍 sees location</span> · ' : ''}${esc([...members.map((c) => c.name || `+${c.phone}`), ...g.numbers.map((n) => n.name || `+${n.phone}`)].join(', ') || 'No members yet')}</div>
 ${g.projects.length || g.notes ? `<p class="in">${esc(g.projects.join(', '))}${g.projects.length && g.notes ? ' · ' : ''}${esc(g.notes)}</p>` : ''}
-<div class="row"><button type="button" class="ghost sm" data-edit-group="${esc(JSON.stringify({ name: g.name, projects: g.projects.join(', '), notes: g.notes, locationOk: g.locationOk, members: g.members }))}">Edit</button>
+<div class="row"><button type="button" class="ghost sm" data-edit-group="${esc(JSON.stringify({ name: g.name, projects: g.projects.join(', '), notes: g.notes, locationOk: g.locationOk, members: g.members, relation: g.relation, register: g.register, tone: g.tone, numbers: g.numbers.map((n) => (n.name ? `${n.name}, ${n.phone}` : n.phone)).join('\n') }))}">Edit</button>
 <form method="post" action="/group-delete" style="margin:0"><input type="hidden" name="name" value="${esc(g.name)}"><button class="danger sm">Delete group</button></form></div></div></div>`;
   }).join('');
   const projectRows = pp.projects.map((p) => `<div class="reply">
@@ -363,6 +395,13 @@ ${card('Add or update a contact', `<form method="post" action="/contact">
 <label for="c_projects">Projects (comma separated)</label><input id="c_projects" name="projects" type="text" placeholder="Beema365, Beemasamiti">
 <label for="c_mode">When they ask about a project</label><select id="c_mode" name="mode"><option value="draft">Send me a draft to approve</option><option value="auto">Auto-send the reply</option></select>
 <p class="help">Auto-send only works for contacts with a phone number, and only when the answer is in memory; otherwise you get a draft.</p>
+<h3>How you talk to them</h3><div class="grid g2">
+<div><label for="c_relation">Relationship</label><input id="c_relation" name="relation" type="text" placeholder="brother, mother, client…"></div>
+<div><label for="c_address">You call them</label><input id="c_address" name="address" type="text" placeholder="dai, bhai, mamu, sir…"></div>
+<div><label for="c_register">You say "you" as</label><select id="c_register" name="register"><option value="">Let the AI judge</option><option value="hajur">hajur (most respectful)</option><option value="tapai">tapai (polite)</option><option value="timi">timi (familiar)</option><option value="ta">ta (very close)</option></select></div>
+<div><label for="c_gender">Gender</label><select id="c_gender" name="gender"><option value="">Not set</option><option value="male">Male</option><option value="female">Female</option><option value="other">Other</option></select></div></div>
+<label for="c_tone">Tone</label><input id="c_tone" name="tone" type="text" placeholder="short and playful, teasing / formal and brief">
+<label for="c_tags">Tags (comma separated)</label><input id="c_tags" name="tags" type="text" placeholder="family, elder, close">
 <label for="c_groups">Groups (comma separated)</label><input id="c_groups" name="groups" type="text" list="groupnames" placeholder="Family">
 <datalist id="groupnames">${pp.groups.map((g) => `<option value="${esc(g.name)}">`).join('')}</datalist>
 <p class="help">A new name creates the group. Members get the group's projects, notes and location permission too.</p>
@@ -373,6 +412,12 @@ ${card(`Groups <span class="muted">${pp.groups.length}</span>`, `<div class="rep
 ${card('Add or update a group', `<form method="post" action="/group">
 <label for="g_name">Group name</label><input id="g_name" name="name" type="text" placeholder="Family" required>
 <label>Members</label>${pp.contacts.length ? `<div class="members">${pp.contacts.map((c) => `<label class="mem"><input type="checkbox" name="members" value="${esc(c.id)}"> ${esc(c.name || `+${c.phone}`)}</label>`).join('')}</div>` : '<p class="muted">Add contacts first, then pick them here.</p>'}
+<label for="g_numbers">Numbers not saved as contacts (one per line: name, number)</label><textarea id="g_numbers" name="numbers" style="min-height:5rem" placeholder="Mamu, 9779800000000&#10;Buwa, 9779811111111"></textarea>
+<p class="help">They get the group's settings too, without being contacts of their own.</p>
+<div class="grid g3"><div><label for="g_relation">Relationship</label><input id="g_relation" name="relation" type="text" placeholder="family"></div>
+<div><label for="g_register">You say "you" as</label><select id="g_register" name="register"><option value="">Let the AI judge</option><option value="hajur">hajur</option><option value="tapai">tapai</option><option value="timi">timi</option><option value="ta">ta</option></select></div>
+<div><label for="g_tone">Tone</label><input id="g_tone" name="tone" type="text" placeholder="casual, warm"></div></div>
+<p class="help">A person's own settings win; the group fills in what they don't have.</p>
 <label for="g_projects">Projects for everyone in it (comma separated)</label><input id="g_projects" name="projects" type="text" placeholder="">
 <div class="check"><input type="checkbox" id="g_loc" name="locationOk"><label for="g_loc">Everyone in it can see my location</label></div>
 <label for="g_notes">Notes the AI sees for everyone in it</label><textarea id="g_notes" name="notes" style="min-height:5rem" placeholder="My family. Reply casually in Nepali."></textarea>
@@ -464,7 +509,7 @@ ${aiChip}<span class="chip ${pp.error || !memoryStatus.ok ? 'bad' : 'ok'}"><i></
 ${card('Auto replies, last 14 days', activityChart())}
 ${card('At a glance', `<table>
 <tr><td>Contacts</td><td class="n">${pp.contacts.length}</td></tr>
-<tr><td>Can see your location</td><td class="n">${pp.contacts.filter((c) => c.seesLocation).length}</td></tr>
+<tr><td>Can see your location</td><td class="n">${pp.contacts.filter((c) => c.seesLocation).length + new Set(pp.groups.filter((g) => g.locationOk).flatMap((g) => g.numbers.map((n) => n.phone))).size}</td></tr>
 <tr><td>Groups</td><td class="n">${pp.groups.length}</td></tr>
 <tr><td>Projects</td><td class="n">${pp.projects.length}</td></tr>
 <tr><td>Your replies learned</td><td class="n">${st.replies}</td></tr>
@@ -518,7 +563,7 @@ ${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest
   const location = `<div class="grid g2">
 ${card('Last place', loc ? `<div class="kpi" style="border:0;padding:0"><div class="v">📍 ${esc(loc.place)}</div><div class="d">${loc.area ? `${esc(loc.area)} · ` : ''}${esc(when(loc.at))} (${esc(ago(loc.at))})</div></div>
 <p class="muted" style="margin-top:.8rem">${Date.now() - loc.at > s.locationMaxAgeMin * 60_000 ? `Older than ${s.locationMaxAgeMin} min, so the bot won't share it until the phone sends a new one.` : 'Fresh: the bot will share this when asked.'}</p>` : '<p class="empty">No location yet. Turn on Location in the phone app.</p>')}
-${card('Who can see it', `${pp.contacts.filter((c) => c.seesLocation).map((c) => `<div class="reply person"><div class="av">${initial(c.name)}</div><div class="body"><b>${esc(c.name || '(no name)')}</b><div class="meta">${c.locationOk ? 'allowed directly' : `via ${esc(pp.groups.filter((g) => g.locationOk && g.members.includes(c.id)).map((g) => g.name).join(', '))}`}${c.phones.length ? ` · ${c.phones.length} number${c.phones.length === 1 ? '' : 's'}` : ''}</div></div></div>`).join('') || '<p class="empty">Nobody yet. Turn on "Can see my location" for a contact.</p>'}
+${card('Who can see it', `${pp.contacts.filter((c) => c.seesLocation).map((c) => `<div class="reply person"><div class="av">${initial(c.name)}</div><div class="body"><b>${esc(c.name || '(no name)')}</b><div class="meta">${c.locationOk ? 'allowed directly' : `via ${esc(pp.groups.filter((g) => g.locationOk && g.members.includes(c.id)).map((g) => g.name).join(', '))}`}${c.phones.length ? ` · ${c.phones.length} number${c.phones.length === 1 ? '' : 's'}` : ''}</div></div></div>`).join('') + pp.groups.filter((g) => g.locationOk).flatMap((g) => g.numbers.map((n) => `<div class="reply person"><div class="av">${initial(n.name || '#')}</div><div class="body"><b>${esc(n.name || `+${n.phone}`)}</b><div class="meta">via ${esc(g.name)} · +${esc(n.phone)}</div></div></div>`)).join('') || '<p class="empty">Nobody yet. Turn on "Can see my location" for a contact.</p>'}
 <p class="muted" style="margin-top:.6rem">Only the place name is kept, never coordinates. The bot answers "kaha xau?" from these contacts after ${s.locationAfterSec} s if you haven't replied.</p>`)}</div>`;
 
   const settingsView = `<form method="post" action="/settings"><div class="grid g2">
@@ -562,10 +607,10 @@ if(h==='password')document.getElementById('password').scrollIntoView();else wind
 addEventListener('hashchange',show);show();
 document.addEventListener('submit',e=>{const f=e.target;if(location.hash&&f.action&&!f.action.includes('/logout'))f.action=f.action.split('#')[0]+location.hash;});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-edit-contact],[data-edit-group]');if(!b)return;
-if(b.dataset.editContact){const c=JSON.parse(b.dataset.editContact);for(const k of['phone','phones','name','projects','notes','groups'])document.getElementById('c_'+k).value=c[k]||'';
+if(b.dataset.editContact){const c=JSON.parse(b.dataset.editContact);for(const k of['phone','phones','name','projects','notes','groups','relation','address','register','gender','tone','tags'])document.getElementById('c_'+k).value=c[k]||'';
 document.getElementById('c_mode').value=c.mode;document.getElementById('c_loc').checked=!!c.locationOk;document.getElementById('c_phone').scrollIntoView({block:'center'});}
 else{const g=JSON.parse(b.dataset.editGroup);document.getElementById('g_name').value=g.name;document.getElementById('g_projects').value=g.projects;document.getElementById('g_notes').value=g.notes;
-document.getElementById('g_loc').checked=!!g.locationOk;document.querySelectorAll('input[name=members]').forEach(i=>i.checked=g.members.includes(i.value));document.getElementById('g_name').scrollIntoView({block:'center'});}});
+document.getElementById('g_loc').checked=!!g.locationOk;document.getElementById('g_numbers').value=g.numbers||'';for(const k of['relation','register','tone'])document.getElementById('g_'+k).value=g[k]||'';document.querySelectorAll('input[name=members]').forEach(i=>i.checked=g.members.includes(i.value));document.getElementById('g_name').scrollIntoView({block:'center'});}});
 const tip=document.getElementById('tip'),chart=document.getElementById('chart');
 if(chart)chart.querySelectorAll('g[data-tip]').forEach(g=>{g.addEventListener('mouseenter',()=>{const[d,n,s]=g.dataset.tip.split('|');
 tip.innerHTML='';const b=document.createElement('b');b.textContent=n;tip.append(b,d+(s?' · '+s:''));
@@ -647,6 +692,14 @@ async function handleApi(req, res, url, { state, onDraft }) {
     if (route === 'POST /api/groups') {
       const err = await saveGroup(await body());
       return err ? json(400, { error: err }) : json(200, { ok: true });
+    }
+    if (route === 'POST /api/contacts/suggest') {
+      const out = await learnProfile(String((await body()).id || ''));
+      return json(out.error ? 422 : 200, out);
+    }
+    if (route === 'POST /api/contacts/delete') {
+      await deleteContact(String((await body()).id || ''));
+      return json(200, { ok: true });
     }
     if (route === 'POST /api/groups/delete') {
       await deleteGroup((await body()).name);
@@ -779,11 +832,11 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
           await onUnlink();
           return redirect('/?m=unlinked');
         case '/contact': {
-          const err = await saveContact({ ...Object.fromEntries(['phone', 'phones', 'name', 'projects', 'mode', 'notes', 'groups'].map((k) => [k, form.get(k) || ''])), locationOk: form.get('locationOk') === 'on' });
+          const err = await saveContact({ ...Object.fromEntries(['phone', 'phones', 'name', 'projects', 'mode', 'notes', 'groups', 'relation', 'address', 'register', 'gender', 'tone', 'tags'].map((k) => [k, form.get(k) || ''])), locationOk: form.get('locationOk') === 'on' });
           return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=contact');
         }
         case '/group': {
-          const err = await saveGroup({ name: form.get('name'), projects: form.get('projects'), notes: form.get('notes'), locationOk: form.get('locationOk') === 'on', members: form.getAll('members') });
+          const err = await saveGroup({ name: form.get('name'), projects: form.get('projects'), notes: form.get('notes'), locationOk: form.get('locationOk') === 'on', members: form.getAll('members'), numbers: form.get('numbers') || '', relation: form.get('relation') || '', register: form.get('register') || '', tone: form.get('tone') || '' });
           return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=group');
         }
         case '/ai-key-add': {
@@ -828,6 +881,15 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
         case '/group-delete':
           await deleteGroup(form.get('name') || '');
           return redirect('/?m=groupdel');
+        case '/contact-suggest': {
+          const out = await learnProfile(form.get('id') || '');
+          return out.error ? send(400, await dashboard(await withQr(), null, [`Learn from chat: ${out.error}`])) : redirect('/?m=suggested');
+        }
+        case '/contact-profile': {
+          const err = await saveContactProfile(form.get('id') || '', Object.fromEntries(['relation', 'address', 'register', 'gender', 'tone'].map((k) => [k, form.get(k) || ''])));
+          suggestions.delete(form.get('id'));
+          return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=contact');
+        }
         case '/contact-delete':
           await deleteContact(form.get('id') || '');
           return redirect('/?m=contactdel');

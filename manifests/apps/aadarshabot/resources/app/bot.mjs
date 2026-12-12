@@ -138,9 +138,11 @@ function startAwayTimer(m, chatId, text) {
   const asMe = s.meReplies && llmEnabled();
   st.timer = setTimeout(async () => {
     st.timer = null;
+    // Who this is (relationship, "timi" or "tapai", tone), if Aadarsha saved them or their group.
+    const contact = memoryConfigured() ? await matchContact(phonesOf(m.key), m.pushName).catch(() => null) : null;
     // First choice: answer the way Aadarsha would, if it's something simple ("bhai", "k cha").
     if (asMe && text) {
-      const me = await meReply({ history: (history.get(chatId) || []).slice(-8), style: styleFor(chatId, text) });
+      const me = await meReply({ history: (history.get(chatId) || []).slice(-8), style: styleFor(chatId, text), contact });
       if (st.cancelled) return; // he answered while the model was thinking
       if (me?.safe && (await reply(chatId, me.reply, undefined, 'me'))) {
         st.sentAt = Date.now();
@@ -151,7 +153,7 @@ function startAwayTimer(m, chatId, text) {
     }
     if (!settings().dmAway) return; // nothing sent, so no cooldown either
     st.sentAt = Date.now();
-    const out = (await awayMessage({ history: history.get(chatId) || [] })) || randomAwayLine();
+    const out = (await awayMessage({ history: history.get(chatId) || [], contact })) || randomAwayLine();
     pushHistory(chatId, 'बोट', out);
     await reply(chatId, out);
     await logged('personal', m, text || '(voice/photo/sticker)', out);

@@ -92,22 +92,30 @@ async function load() {
        WITH c, collect(DISTINCT p.name) AS projects
        OPTIONAL MATCH (c)-[:IN_GROUP]->(g:ContactGroup)
        RETURN c.id AS id, c.phone AS phone, c.phones AS phones, c.name AS name, c.mode AS mode, c.notes AS notes,
-              coalesce(c.locationOk, false) AS locationOk, projects, collect(DISTINCT g.name) AS groups
+              coalesce(c.locationOk, false) AS locationOk, projects, collect(DISTINCT g.name) AS groups,
+              c.relation AS relation, c.address AS address, c.register AS register, c.gender AS gender, c.tone AS tone, c.tags AS tags
        ORDER BY c.name`,
     ),
     bot(
       `MATCH (g:ContactGroup) OPTIONAL MATCH (g)-[:WORKS_ON]->(p:Project)
        WITH g, collect(DISTINCT p.name) AS projects
        OPTIONAL MATCH (c:Contact)-[:IN_GROUP]->(g)
-       RETURN g.name AS name, g.notes AS notes, coalesce(g.locationOk, false) AS locationOk, projects, collect(DISTINCT c.id) AS members
+       RETURN g.name AS name, g.notes AS notes, coalesce(g.locationOk, false) AS locationOk, projects, collect(DISTINCT c.id) AS members,
+              coalesce(g.phones, []) AS phones, coalesce(g.phoneNames, []) AS phoneNames,
+              g.relation AS relation, g.register AS register, g.tone AS tone
        ORDER BY g.name`,
     ),
   ]);
   if (!rows || !groups) return cache; // keep the last good lists while FalkorDB is away
   const contacts = rows.map((r) => ({
     ...r, mode: r.mode === 'auto' ? 'auto' : 'draft', phones: phoneList(r.phone, r.phones || []), notes: r.notes || '',
+    relation: r.relation || '', address: r.address || '', register: r.register || '', gender: r.gender || '', tone: r.tone || '', tags: r.tags || [],
   }));
-  cache = { at: Date.now(), contacts, groups: groups.map((g) => ({ ...g, notes: g.notes || '' })) };
+  cache = {
+    at: Date.now(),
+    contacts,
+    groups: groups.map(({ phones, phoneNames, ...g }) => ({ ...g, notes: g.notes || '', relation: g.relation || '', register: g.register || '', tone: g.tone || '', numbers: phones.map((phone, i) => ({ phone, name: phoneNames[i] || '' })) })),
+  };
   return cache;
 }
 
@@ -142,9 +150,31 @@ export async function deleteProject(name) {
 // locationOk: may this contact be told where Aadarsha is. Left out (undefined) = keep as it was.
 const flag = (v) => (v === undefined || v === null ? null : v === true || v === 'on' || v === 'true');
 
+// How Aadarsha talks to someone. register is which Nepali "you" he uses with them.
+export const REGISTERS = ['', 'hajur', 'tapai', 'timi', 'ta'];
+export const GENDERS = ['', 'male', 'female', 'other'];
+const text = (v, n) => (v === undefined || v === null ? null : String(v).trim().slice(0, n));
+const choice = (v, options) => (v === undefined || v === null ? null : options.includes(String(v).toLowerCase()) ? String(v).toLowerCase() : '');
+function profileParams(p) {
+  return {
+    relation: text(p.relation, 60), address: text(p.address, 40), register: choice(p.register, REGISTERS),
+    gender: choice(p.gender, GENDERS), tone: text(p.tone, 120),
+    tags: p.tags === undefined || p.tags === null ? null : list(p.tags).map((t) => t.slice(0, 30)).slice(0, 12),
+  };
+}
+const PROFILE_SET = ['relation', 'address', 'register', 'gender', 'tone', 'tags']
+  .map((k) => `c.${k} = CASE WHEN $${k} IS NULL THEN c.${k} ELSE $${k} END`).join(', ');
+
+/** Only the profile fields that are given change; the rest stay. */
+export async function saveContactProfile(id, profile) {
+  const ok = await bot(`MATCH (c:Contact {id: $id}) SET ${PROFILE_SET} RETURN c.id`, { id, ...profileParams(profile) });
+  invalidate();
+  return ok?.length ? null : 'Contact not found.';
+}
+
 // phone is the main number (it names the contact); phones adds the others (same person, other
 // SIMs or WhatsApp Business). groups, when given, replaces the contact's groups by name.
-export async function saveContact({ phone, phones, name, projects, mode, notes, locationOk, groups }) {
+export async function saveContact({ phone, phones, name, projects, mode, notes, locationOk, groups, ...profile }) {
   const all = phoneList(phone, phones);
   const c = { phone: all[0] || '', name: String(name || '').trim().slice(0, 80) };
   if (!c.phone && !c.name) return 'Give a phone number or a WhatsApp name.';
@@ -189,6 +219,7 @@ export async function saveContact({ phone, phones, name, projects, mode, notes, 
     );
     await bot('MATCH (o:Contact) WHERE o.id IN $absorb DETACH DELETE o', { absorb });
   }
+  if (ok) await bot(`MATCH (c:Contact {id: $id}) SET ${PROFILE_SET} RETURN c.id`, { id, ...profileParams(profile) });
   if (ok && groups !== undefined && groups !== null) {
     await bot(
       `MATCH (c:Contact {id: $id}) OPTIONAL MATCH (c)-[old:IN_GROUP]->(:ContactGroup) DELETE old
@@ -200,20 +231,47 @@ export async function saveContact({ phone, phones, name, projects, mode, notes, 
   return ok ? null : 'Could not reach FalkorDB.';
 }
 
+// Numbers that belong to a group without being contacts: [{ name, phone }] or lines of
+// "Name, 9779800000000" / "9779800000000".
+function groupNumbers(x) {
+  const items = Array.isArray(x) ? x : String(x || '').split('\n').map((line) => {
+    const m = line.match(/^(.*?)[,:\t]?\s*(\+?[\d\s-]{8,})\s*$/);
+    return m ? { name: m[1].trim(), phone: m[2] } : { name: '', phone: line };
+  });
+  const seen = new Set();
+  return items
+    .map((n) => ({ name: String(n?.name || '').trim().slice(0, 60), phone: phoneDigits(n?.phone) }))
+    .filter((n) => n.phone && !seen.has(n.phone) && seen.add(n.phone));
+}
+
 // A group shares its projects, notes and location permission with every member, on top of
-// their own. members, when given, are contact ids and replace the member list.
-export async function saveGroup({ name, notes, projects, locationOk, members, rename }) {
+// their own. members, when given, are contact ids and replace the member list. numbers, when
+// given, replaces the group's own numbers: people in the group who aren't saved as contacts.
+export async function saveGroup({ name, notes, projects, locationOk, members, rename, numbers, relation, register, tone }) {
   name = String(name || '').trim().slice(0, 60);
   if (!name) return 'Group name is required.';
   const from = String(rename || '').trim() || name;
+  const nums = numbers === undefined || numbers === null ? null : groupNumbers(numbers);
+  const short = nums?.find((n) => n.phone.length < 8);
+  if (short) return `Number ${short.phone}: country code + number, e.g. 9779812345678.`;
+  if (nums && nums.length > 50) return 'At most 50 numbers per group.';
   const ok = await bot(
     `MERGE (g:ContactGroup {name: $from})
      SET g.name = $name, g.notes = $notes,
+         g.phones = CASE WHEN $phones IS NULL THEN coalesce(g.phones, []) ELSE $phones END,
+         g.relation = CASE WHEN $relation IS NULL THEN g.relation ELSE $relation END,
+         g.register = CASE WHEN $register IS NULL THEN g.register ELSE $register END,
+         g.tone = CASE WHEN $tone IS NULL THEN g.tone ELSE $tone END,
+         g.phoneNames = CASE WHEN $phoneNames IS NULL THEN coalesce(g.phoneNames, []) ELSE $phoneNames END,
          g.locationOk = CASE WHEN $locationOk IS NULL THEN coalesce(g.locationOk, false) ELSE $locationOk END
      WITH g OPTIONAL MATCH (g)-[old:WORKS_ON]->(:Project) DELETE old
      WITH DISTINCT g UNWIND $projects AS pname MERGE (p:Project {name: pname}) MERGE (g)-[:WORKS_ON]->(p)
      RETURN count(p)`,
-    { from, name, notes: String(notes || '').slice(0, 4000), projects: list(projects), locationOk: flag(locationOk) },
+    {
+      from, name, notes: String(notes || '').slice(0, 4000), projects: list(projects), locationOk: flag(locationOk),
+      phones: nums ? nums.map((n) => n.phone) : null, phoneNames: nums ? nums.map((n) => n.name) : null,
+      relation: text(relation, 60), register: choice(register, REGISTERS), tone: text(tone, 120),
+    },
   );
   if (ok && members !== undefined && members !== null) {
     await bot(
@@ -250,10 +308,28 @@ export async function matchContact(phones, pushName) {
       projects: [...new Set([...c.projects, ...gs.flatMap((g) => g.projects)])],
       notes: [c.notes, ...gs.filter((g) => g.notes).map((g) => `(${g.name} group) ${g.notes}`)].filter(Boolean).join('\n'),
       locationOk: c.locationOk || gs.some((g) => g.locationOk),
+      // The person's own profile wins; a group fills what's missing (Family: timi, casual).
+      relation: c.relation || gs.find((g) => g.relation)?.relation || '',
+      register: c.register || gs.find((g) => g.register)?.register || '',
+      tone: c.tone || gs.find((g) => g.tone)?.tone || '',
     };
   };
   const byPhone = contacts.find((c) => c.phones.length && phones.some((p) => c.phones.some((q) => samePhone(p, q))));
   if (byPhone) return { ...withGroups(byPhone), byName: false };
+  // Someone who is only in a group (e.g. a cousin's number in Family): a contact made up from
+  // the group. Nothing is stored for them (no Contact node), but group settings apply.
+  const inGroups = groups.filter((g) => g.numbers.some((n) => phones.some((p) => samePhone(p, n.phone))));
+  if (inGroups.length) {
+    const n = inGroups.flatMap((g) => g.numbers).find((x) => phones.some((p) => samePhone(p, x.phone)));
+    return {
+      ...withGroups({
+        id: `g:${n.phone}`, phone: n.phone, phones: [n.phone], name: n.name, mode: 'draft', notes: '', projects: [],
+        locationOk: false, groups: inGroups.map((g) => g.name), relation: '', address: '', register: '', gender: '', tone: '', tags: [],
+      }),
+      byName: false,
+      groupOnly: true,
+    };
+  }
   const n = nameKey(pushName);
   const byName = n && contacts.find((c) => !c.phones.length && nameKey(c.name) === n);
   return byName ? { ...withGroups(byName), byName: true } : null;
