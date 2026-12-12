@@ -7,26 +7,8 @@ resources:
   - deployment.yaml
   - ingress.yaml
   - networkpolicy.yaml
-# The bot's code ships as a ConfigMap instead of an image: no build pipeline for a few
-# hundred lines of JS. The name hash changes with the code, so a push rolls the pod.
-configMapGenerator:
-  - name: aadarshabot-code
-    # The code is over 256 KB, too big for client-side apply's last-applied annotation.
-    options:
-      annotations:
-        argocd.argoproj.io/sync-options: ServerSideApply=true
-    files:
-      - app/package.json
-      - app/package-lock.json
-      - app/bot.mjs
-      - app/brain.mjs
-      - app/drafts.mjs
-      - app/games.mjs
-      - app/location.mjs
-      - app/providers.mjs
-      - app/push.mjs
-      - app/memory.mjs
-      - app/style.mjs
-      - app/replies.mjs
-      - app/settings.mjs
-      - app/web.mjs
+# The bot's code lives in github.com/aadarshadhakalg/pai (bot/). Its CI pushes each image to Harbor
+# and commits the new tag below, so Argo rolls the pod. Pinned by commit sha, never latest.
+images:
+  - name: harbor.aadarshadhakal.com.np/pai/bot
+    newTag: sha-12deaf5c8b6ee96b07d12ffe2e2749afc22e68f3

@@ -1,9 +1,13 @@
 ---
-# Aadarsha's funky WhatsApp bot: funny Nepali replies, jokes and games.
+# Aadarsha's WhatsApp assistant. Its code lives in the private repo aadarshadhakalg/pai (bot/);
+# that repo's CI pushes harbor.aadarshadhakal.com.np/pai/bot:sha-<commit> and commits the tag to
+# resources/kustomization.yaml here, using a write deploy key on this repo.
 # Created out of band in namespace aadarshabot (the repo is public): Secret
 # `aadarshabot-secrets` with ADMIN_PASSWORD (first dashboard password, user `aadarsha`)
 # and optionally GEMINI_API_KEY. Both can be changed later from the dashboard, which
-# keeps its own copy in /data/settings.json on the session volume.
+# keeps its own copy in /data/settings.json on the session volume. Also `harbor-pull`, a
+# docker-registry Secret for Harbor robot robot$pai+cluster (pull on project pai), and
+# `aadarshabot-fcm` (see deployment.yaml).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

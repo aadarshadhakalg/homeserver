@@ -23,29 +23,11 @@ spec:
             - weight: 100
               preference:
                 matchExpressions: [{ key: kubernetes.io/hostname, operator: In, values: [master2, master3] }]
-      initContainers:
-        # Installs the exact versions in package-lock.json from npm on each start.
-        - name: install
-          image: node:22.23.5-bookworm-slim
-          workingDir: /app
-          command: [sh, -c, "cp /code/* /app/ && npm ci --omit=dev --no-audit --no-fund"]
-          env:
-            - { name: HOME, value: /tmp }
-            - { name: npm_config_cache, value: /tmp/.npm }
-            - { name: npm_config_update_notifier, value: "false" }
-          resources:
-            requests: { cpu: 100m, memory: 256Mi }
-            limits: { cpu: "1", memory: 768Mi }
-          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
-          volumeMounts:
-            - { name: code, mountPath: /code }
-            - { name: app, mountPath: /app }
-            - { name: tmp, mountPath: /tmp }
+      # Harbor project `pai` is private: robot$pai+cluster, created by hand (see application.yaml).
+      imagePullSecrets: [{ name: harbor-pull }]
       containers:
         - name: bot
-          image: node:22.23.5-bookworm-slim
-          workingDir: /app
-          command: [node, bot.mjs]
+          image: harbor.aadarshadhakal.com.np/pai/bot   # tag set in kustomization.yaml by pai CI
           env:
             - { name: TZ, value: Asia/Kathmandu }
             - { name: AUTH_DIR, value: /data/auth }
@@ -84,7 +66,6 @@ spec:
             limits: { cpu: 500m, memory: 512Mi }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           volumeMounts:
-            - { name: app, mountPath: /app }
             - { name: session, mountPath: /data }
             - { name: tmp, mountPath: /tmp }
             # Firebase service account for pushing decision alerts to the phone app (created by
@@ -93,10 +74,6 @@ spec:
       volumes:
         - name: fcm
           secret: { secretName: aadarshabot-fcm, optional: true }
-        - name: code
-          configMap: { name: aadarshabot-code }
-        - name: app
-          emptyDir: {}
         - name: tmp
           emptyDir: {}
         - name: session
