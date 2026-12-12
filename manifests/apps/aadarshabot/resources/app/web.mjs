@@ -11,7 +11,7 @@ import { recentDrafts } from './drafts.mjs';
 import {
   deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
 } from './memory.mjs';
-import { recentReplies } from './replies.mjs';
+import { countingSince, dailyReplies, recentReplies } from './replies.mjs';
 import { exportPath, styleProfile, styleStats } from './style.mjs';
 import { clearLocation, lastLocation, setLocation } from './location.mjs';
 import {
@@ -126,42 +126,83 @@ function readBody(req, limit = 64_000) {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const CSS = `
-*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;margin:0;padding:1.5rem 1rem}
-main{max-width:760px;margin:0 auto}h1{font-size:1.4rem;margin:.2rem 0 1rem}h2{font-size:1.05rem;margin:0 0 .8rem;color:#f8fafc}
-.top{display:flex;justify-content:space-between;align-items:center;gap:1rem}
-.card{background:#111a2e;border:1px solid #1e2b45;border-radius:14px;padding:1.2rem;margin:0 0 1rem}
-label{display:block;font-size:.9rem;margin:.9rem 0 .3rem;color:#cbd5e1}.help{font-size:.8rem;color:#7c8aa5;margin:.25rem 0 0}
-input[type=text],input[type=password],input[type=number],select,textarea{width:100%;background:#0b1324;color:#e2e8f0;border:1px solid #2a3a5c;border-radius:9px;padding:.6rem .7rem;font:inherit}
-textarea{min-height:9rem;font-size:.85rem;line-height:1.45}input:focus,textarea:focus,select:focus{outline:2px solid #22c55e;border-color:transparent}
-.check{display:flex;gap:.55rem;align-items:center;margin:.9rem 0 0}.check input{width:1.1rem;height:1.1rem}.check label{margin:0}
-button{font:inherit;font-weight:600;border:0;border-radius:9px;padding:.6rem 1rem;cursor:pointer;background:#22c55e;color:#04210f}
-button.ghost{background:#1e2b45;color:#e2e8f0}button.danger{background:#ef4444;color:#fff}.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-top:1rem}
-.msg{padding:.7rem 1rem;border-radius:10px;margin:0 0 1rem}.ok{background:#052e16;color:#bbf7d0}.err{background:#450a0a;color:#fecaca}
-.qr{width:100%;max-width:280px;background:#fff;border-radius:12px;padding:8px}.muted{color:#7c8aa5;font-size:.85rem}
-code.pair{font-size:1.8rem;letter-spacing:.3rem;color:#facc15}.pill{display:inline-block;padding:.15rem .6rem;border-radius:99px;font-size:.8rem;background:#1e2b45}
-.pill.on{background:#14532d;color:#bbf7d0}.pill.off{background:#4c0519;color:#fecdd3}pre{white-space:pre-wrap;margin:.5rem 0 0}
-.login{max-width:360px;margin:12vh auto 0}
-.reply{border-top:1px solid #1e2b45;padding:.7rem 0}.reply:first-of-type{border-top:0}.reply .meta{font-size:.8rem;color:#7c8aa5}
-.reply .in{color:#94a3b8;margin:.3rem 0 0}.reply .out{margin:.2rem 0 0}.replies{max-height:28rem;overflow-y:auto}
-.row input{flex:1;min-width:0}.phone{max-width:220px}a{color:#22c55e}img.qr{display:block}
-p,pre,.reply,label{overflow-wrap:anywhere}
-@media (max-width:560px){
-body{padding:1rem .6rem}h1{font-size:1.2rem}.card{padding:1rem .85rem;border-radius:12px}
-input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px}
-.row{flex-direction:column;align-items:stretch}.row button,.row input,.phone{width:100%;max-width:none}
-.top button{padding:.5rem .8rem}.qr{max-width:100%}code.pair{font-size:1.4rem;letter-spacing:.15rem}
-.replies{max-height:none}.login{margin-top:6vh}}`;
+:root{--bg:#0a0a0a;--panel:#141414;--panel2:#1b1b1b;--line:#262626;--line2:#333;--text:#ededed;--sub:#a1a1a1;--faint:#6b6b6b;
+--accent:#22c55e;--accentInk:#04210f;--bar:#338ced;--red:#ef4444;--amber:#f59e0b;--radius:14px}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:1.35rem;margin:0;font-weight:650;letter-spacing:-.01em}h2{font-size:.95rem;margin:0 0 .9rem;font-weight:600}
+h3{font-size:.8rem;margin:1.2rem 0 .5rem;color:var(--sub);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+p{margin:.4rem 0}p,pre,.reply,label,td{overflow-wrap:anywhere}
+.app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
+.side{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:.2rem;padding:1.2rem .8rem;border-right:1px solid var(--line);background:#0d0d0d}
+.brand{display:flex;align-items:center;gap:.6rem;padding:.2rem .6rem 1.2rem;font-weight:650}
+.brand .dot{width:30px;height:30px;border-radius:9px;background:var(--panel2);display:grid;place-items:center;border:1px solid var(--line2)}
+.nav a{display:flex;align-items:center;gap:.65rem;padding:.5rem .65rem;border-radius:9px;color:var(--sub);font-weight:500}
+.nav a:hover{background:var(--panel);color:var(--text);text-decoration:none}.nav a.on{background:var(--panel2);color:var(--text)}
+.nav .ic{width:1.1rem;text-align:center;opacity:.9}.nav .badge{margin-left:auto;font-size:.72rem;background:var(--line2);color:var(--text);border-radius:99px;padding:0 .45rem;min-width:1.3rem;text-align:center}
+.nav .badge.hot{background:var(--accent);color:var(--accentInk);font-weight:700}
+.side .foot{margin-top:auto;padding:.6rem;border-top:1px solid var(--line)}
+.content{min-width:0;padding:1.4rem 2rem 3rem;max-width:1280px}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:0 0 1.2rem;flex-wrap:wrap}
+.chips{display:flex;gap:.45rem;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:.4rem;font-size:.78rem;padding:.25rem .65rem;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--sub)}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--faint);display:inline-block}.chip.ok i{background:var(--accent)}.chip.bad i{background:var(--red)}.chip.warn i{background:var(--amber)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:1.15rem 1.2rem;margin:0 0 1rem;min-width:0}
+.card .head{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;margin:0 0 .8rem}.card .head h2{margin:0}
+.grid{display:grid;gap:1rem}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g21{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.grid>.card{margin:0}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem;margin:0 0 1rem}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.1rem;color:var(--text);display:block}
+a.kpi:hover{border-color:var(--line2);text-decoration:none}
+.kpi .k{font-size:.78rem;color:var(--sub);display:flex;justify-content:space-between}.kpi .v{font-size:1.9rem;font-weight:650;letter-spacing:-.02em;margin:.2rem 0 .1rem;font-variant-numeric:tabular-nums;line-height:1.15}
+.kpi .v.s{font-size:1.15rem;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.kpi .d{font-size:.78rem;color:var(--faint)}
+.chart{position:relative}.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.chart .gl{stroke:var(--line);stroke-width:1}.chart .ax{fill:var(--faint);font-size:11px}.chart .lbl{fill:var(--text);font-size:11px;font-weight:600}
+.chart .b{fill:var(--bar)}.chart .hit{fill:transparent;cursor:default}.chart .hit:hover+.b,.chart g:hover .b{opacity:.85}
+.tip{position:absolute;pointer-events:none;background:#000;border:1px solid var(--line2);border-radius:9px;padding:.45rem .6rem;font-size:.78rem;white-space:nowrap;transform:translate(-50%,-100%);display:none;z-index:2}
+.tip b{display:block;font-size:.85rem}
+details.tbl summary{cursor:pointer;color:var(--sub);font-size:.8rem;margin-top:.6rem}
+table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{text-align:left;padding:.45rem .5rem;border-bottom:1px solid var(--line)}th{color:var(--sub);font-weight:500}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+label{display:block;font-size:.83rem;margin:.9rem 0 .3rem;color:#cfcfcf}.help{font-size:.78rem;color:var(--faint);margin:.25rem 0 0}
+input[type=text],input[type=password],input[type=number],select,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line2);border-radius:9px;padding:.55rem .7rem;font:inherit}
+textarea{min-height:9rem;font-size:.85rem;line-height:1.45}textarea.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
+input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
+.check{display:flex;gap:.6rem;align-items:flex-start;margin:.9rem 0 0;padding:.65rem .75rem;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.check input{width:1.05rem;height:1.05rem;margin:.15rem 0 0;accent-color:var(--accent)}.check label{margin:0;color:var(--text)}.check+.help{margin:.3rem .2rem 0}
+button{font:inherit;font-weight:600;border:0;border-radius:9px;padding:.55rem 1rem;cursor:pointer;background:var(--accent);color:var(--accentInk)}
+button:hover{filter:brightness(1.08)}button.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line2)}
+button.danger{background:transparent;color:#fca5a5;border:1px solid #4c1d1d}button.danger:hover{background:#2a0f0f}button.sm{padding:.3rem .65rem;font-size:.8rem}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-top:1rem}.row input{flex:1;min-width:0}
+.msg{padding:.7rem 1rem;border-radius:10px;margin:0 0 1rem;border:1px solid}.ok{background:#052e16;color:#bbf7d0;border-color:#14532d}.err{background:#2a0a0a;color:#fecaca;border-color:#5b1616}
+.qr{width:100%;max-width:260px;background:#fff;border-radius:12px;padding:8px;display:block}.muted{color:var(--faint);font-size:.83rem}
+code.pair{font-size:1.7rem;letter-spacing:.3rem;color:#facc15}
+.pill{display:inline-block;padding:.08rem .55rem;border-radius:99px;font-size:.74rem;background:var(--panel2);border:1px solid var(--line2);color:var(--sub);vertical-align:1px}
+.pill.on{background:#052e16;border-color:#14532d;color:#86efac}.pill.off{background:#2a0a0a;border-color:#5b1616;color:#fca5a5}
+pre{white-space:pre-wrap;margin:.5rem 0 0;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:.7rem .8rem;font-size:.83rem}
+.reply{border-top:1px solid var(--line);padding:.75rem 0}.reply:first-child{border-top:0;padding-top:0}.reply .meta{font-size:.78rem;color:var(--faint)}.reply .meta b{color:var(--text);font-weight:600}
+.reply .in{color:var(--sub);margin:.3rem 0 0}.reply .out{margin:.2rem 0 0}.replies{max-height:34rem;overflow-y:auto;padding-right:.3rem}
+.reply .row{margin-top:.55rem}.person{display:flex;gap:.75rem;align-items:flex-start}.av{flex:none;width:34px;height:34px;border-radius:50%;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font-weight:650;font-size:.85rem;color:var(--sub)}
+.person .body{flex:1;min-width:0}.empty{color:var(--faint);padding:1.2rem 0;text-align:center}
+.save{position:sticky;bottom:0;padding:.8rem 0;background:linear-gradient(transparent,var(--bg) 35%);display:flex;justify-content:flex-end;gap:.6rem;align-items:center}
+.login{max-width:380px;margin:14vh auto 0;padding:0 1rem}.login h1{margin:0 0 1rem}
+.js .view{display:none}.js .view.on{display:block}
+@media (max-width:1100px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:1fr 1fr}}
+@media (max-width:820px){
+.app{display:block}.side{position:sticky;z-index:5;height:auto;flex-direction:row;align-items:center;padding:.5rem;border-right:0;border-bottom:1px solid var(--line);overflow-x:auto}
+.brand{padding:0 .4rem 0 .2rem}.brand span{display:none}.nav{display:flex;gap:.15rem}.nav a{white-space:nowrap;padding:.45rem .6rem}.side .foot{margin:0 0 0 auto;border:0;padding:0 .2rem}
+.content{padding:1rem .75rem 2.5rem}.g2,.g3,.g21{grid-template-columns:1fr}.card{padding:1rem .9rem}
+input[type=text],input[type=password],input[type=number],select,textarea{font-size:16px}.replies{max-height:none}}
+@media (max-width:480px){.kpis{gap:.6rem}.kpi{padding:.8rem}.kpi .v{font-size:1.5rem}.nav .lbl{display:none}.nav a.on .lbl{display:inline}}`;
 
 const page = (title, body, script = '') => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>${esc(title)}</title><style>${CSS}</style></head><body><main>${body}</main>${script ? `<script>${script}</script>` : ''}</body></html>`;
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark">
+<title>${esc(title)}</title><script>document.documentElement.classList.add('js')</script><style>${CSS}</style></head><body>${body}${script ? `<script>${script}</script>` : ''}</body></html>`;
 
 const loginPage = (error) => page('Sign in · Aadarsha bot', `<div class="login"><h1>🤖 आदर्शको बोट</h1>
 ${error ? `<div class="msg err">${esc(error)}</div>` : ''}
 <form class="card" method="post" action="/login">
 <label for="u">Username</label><input id="u" name="user" type="text" autocomplete="username" required autofocus>
 <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
-<div class="row"><button>Sign in</button></div></form></div>`);
+<div class="row"><button style="width:100%">Sign in</button></div></form></div>`);
 
 const FLASH = {
   saved: ['ok', 'Settings saved. They apply right away.'],
@@ -179,34 +220,85 @@ const FLASH = {
   stylefail: ['err', 'Could not rebuild the summary: it needs 10+ of your replies and a working Gemini key.'],
 };
 
-function styleCard() {
-  const st = styleStats();
-  const p = styleProfile();
-  const by = st.bySource;
-  const mb = (st.bytes / 1048576).toFixed(1);
-  return `<p>${st.replies} of your replies learned${by['draft-edited'] ? ` (${by['draft-edited']} draft edits)` : ''} · ${by['bot-auto'] || 0} sent as you · ${by['draft-skipped'] || 0} drafts skipped · ${mb} MB${st.full ? ' · <span class="pill off">full, no longer collecting</span>' : ''}</p>
-<p class="muted">Every message you type (personal chats and groups) is kept with the few lines before it. Your own model can be trained on this later; until then it's used as examples in the prompts, with your notes in "Sound like me" below.</p>
-${p.text ? `<p><b>Learned summary</b> <span class="muted">(${esc(when(p.at))}, from ${p.basedOn} replies)</span></p><pre>${esc(p.text)}</pre>` : '<p class="muted">No learned summary yet; it is built once 20+ replies are collected.</p>'}
-<div class="row"><form method="post" action="/style-rebuild"><button class="ghost">Rebuild summary now</button></form><a href="/style-export">Download the dataset (JSONL)</a></div>`;
-}
-
 let lastTest = null;
 let lastDraftResult = null;
 
 const KIND = { personal: 'personal chat', group: 'group', command: 'command', memory: 'from memory', me: 'as you' };
 const when = (ms) => new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const ago = (ms) => {
+  const m = Math.round((Date.now() - ms) / 60_000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.round(m / 60)} h ago`;
+  return `${Math.round(m / 1440)} d ago`;
+};
+const initial = (name) => esc((String(name || '?').trim()[0] || '?').toUpperCase());
+const card = (title, inner, extra = '') => `<section class="card"><div class="head"><h2>${title}</h2>${extra}</div>${inner}</section>`;
 
-function repliesCard() {
-  const list = recentReplies();
-  if (!list.length) return '<p class="muted">No auto replies yet.</p>';
-  return `<p class="muted">Last ${list.length} replies, newest first. <a href="/">Refresh</a></p><div class="replies">${list.map((r) => `<div class="reply">
+// 14 days of auto replies as thin bars. One series, so no legend; hover shows the day and the
+// split by kind, the max and today are labelled, and the same numbers sit in a table below.
+function activityChart() {
+  const days = dailyReplies(14);
+  const W = 720, H = 200, top = 22, bottom = 26, left = 30;
+  const max = Math.max(...days.map((d) => d.total));
+  const step = max <= 4 ? 1 : max <= 10 ? 2 : Math.ceil(max / 4 / 5) * 5;
+  const yMax = Math.max(step * 2, step * Math.ceil(max / step));
+  const plotH = H - top - bottom;
+  const slot = (W - left) / days.length;
+  const bw = Math.min(28, slot - 8);
+  const y = (v) => top + plotH - (v / yMax) * plotH;
+  const ticks = [];
+  for (let v = 0; v <= yMax; v += step) ticks.push(v);
+  const label = (d) => new Date(`${d.day}T00:00:00+05:45`).toLocaleDateString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short' });
+  const maxIdx = max ? days.findIndex((d) => d.total === max) : -1;
+  const bars = days.map((d, i) => {
+    const x = left + i * slot + (slot - bw) / 2;
+    const h = (d.total / yMax) * plotH;
+    const r = Math.min(4, h / 2, bw / 2);
+    // Rounded at the data end only, square on the baseline.
+    const path = h > 0 ? `M${x},${top + plotH}V${top + plotH - h + r}Q${x},${top + plotH - h} ${x + r},${top + plotH - h}H${x + bw - r}Q${x + bw},${top + plotH - h} ${x + bw},${top + plotH - h + r}V${top + plotH}Z` : '';
+    const split = Object.entries(d.kinds).map(([k, n]) => `${KIND[k] || k}: ${n}`).join(' · ');
+    const showLabel = d.total > 0 && (i === maxIdx || i === days.length - 1);
+    return `<g data-tip="${esc(label(d))}|${d.total} repl${d.total === 1 ? 'y' : 'ies'}|${esc(split)}">
+<rect class="hit" x="${left + i * slot}" y="${top}" width="${slot}" height="${plotH}"></rect>${path ? `<path class="b" d="${path}"></path>` : ''}
+${showLabel ? `<text class="lbl" x="${x + bw / 2}" y="${top + plotH - h - 6}" text-anchor="middle">${d.total}</text>` : ''}
+${(days.length - 1 - i) % 2 === 0 ? `<text class="ax" x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${i === days.length - 1 ? 'Today' : esc(label(d))}</text>` : ''}</g>`;
+  }).join('');
+  const grid = ticks.map((v) => `<line class="gl" x1="${left}" x2="${W}" y1="${y(v)}" y2="${y(v)}"></line><text class="ax" x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+  const since = countingSince();
+  const table = `<details class="tbl"><summary>Show as table</summary><table><tr><th>Day</th><th class="n">Replies</th><th>By kind</th></tr>${days.slice().reverse().map((d) => `<tr><td>${esc(d.day)}</td><td class="n">${d.total}</td><td class="muted">${esc(Object.entries(d.kinds).map(([k, n]) => `${KIND[k] || k} ${n}`).join(', '))}</td></tr>`).join('')}</table></details>`;
+  return `<div class="chart" id="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Auto replies per day, last 14 days">${grid}${bars}</svg><div class="tip" id="tip"></div></div>
+${since ? `<p class="muted">Counting since ${esc(since)}.</p>` : '<p class="muted">Counting starts with the next reply the bot sends.</p>'}${table}`;
+}
+
+function styleCard() {
+  const st = styleStats();
+  const p = styleProfile();
+  const by = st.bySource;
+  const mb = (st.bytes / 1048576).toFixed(1);
+  const tiles = `<div class="kpis">
+<div class="kpi"><div class="k">Your replies learned</div><div class="v">${st.replies}</div><div class="d">${by['draft-edited'] || 0} from edited drafts</div></div>
+<div class="kpi"><div class="k">Sent as you</div><div class="v">${by['bot-auto'] || 0}</div><div class="d">by "Reply as me"</div></div>
+<div class="kpi"><div class="k">Drafts skipped</div><div class="v">${by['draft-skipped'] || 0}</div><div class="d">counted as "not like me"</div></div>
+<div class="kpi"><div class="k">Dataset</div><div class="v">${mb}<span class="muted"> MB</span></div><div class="d">${st.full ? 'full, no longer collecting' : 'of 200 MB'}</div></div></div>`;
+  return `${tiles}<div class="grid g2">
+${card('Learned summary', p.text ? `<p class="muted">${esc(when(p.at))} · from ${p.basedOn} replies</p><pre>${esc(p.text)}</pre>` : '<p class="empty">Built once 20+ of your replies are collected.</p>',
+    '<form method="post" action="/style-rebuild"><button class="ghost sm">Rebuild now</button></form>')}
+${card('How it learns', `<p class="muted">Every message you type, in personal chats and groups, is kept with the few lines before it. Chat ids are hashed; no phone numbers are stored. Until your own model is trained, the closest examples go into the prompt, with your notes from Settings › Sound like me on top.</p>
+<div class="row"><a href="/style-export"><button class="ghost" type="button">Download dataset (JSONL)</button></a></div>`)}</div>`;
+}
+
+function repliesCard(limit) {
+  const list = limit ? recentReplies().slice(0, limit) : recentReplies();
+  if (!list.length) return '<p class="empty">No auto replies yet.</p>';
+  return `<div class="replies">${list.map((r) => `<div class="reply">
 <div class="meta">${esc(when(r.at))} · <span class="pill">${esc(KIND[r.kind] || r.kind)}</span> · <b>${esc(r.chat)}</b>${r.from && r.kind !== 'personal' ? ` · ${esc(r.from)}` : ''}</div>
 <p class="in">↘ ${esc(r.incoming)}</p><p class="out">🤖 ${esc(r.reply)}</p></div>`).join('')}</div>`;
 }
 
-function draftsCard() {
-  const list = recentDrafts().slice(0, 15);
-  if (!list.length) return '<p class="muted">No drafts yet. Drafts for tagged contacts also arrive in your WhatsApp "Message yourself" chat.</p>';
+function draftsCard(onlyPending) {
+  const list = (onlyPending ? recentDrafts().filter((d) => d.status === 'pending') : recentDrafts()).slice(0, 15);
+  if (!list.length) return `<p class="empty">${onlyPending ? 'Nothing waiting for you.' : 'No drafts yet. They also arrive in your WhatsApp "Message yourself" chat.'}</p>`;
   return `<div class="replies">${list.map((d) => `<div class="reply">
 <div class="meta">#${d.id} · ${esc(when(d.at))} · <b>${esc(d.contactName)}</b>${d.projects ? ` · ${esc(d.projects)}` : ''} · <span class="pill ${d.status === 'pending' ? 'on' : ''}">${esc(d.status)}</span></div>
 <p class="in">↘ ${esc(d.incoming)}</p>
@@ -216,47 +308,58 @@ ${d.status === 'pending'
     : `<p class="out">🤖 ${esc(d.sentText || d.text)}</p>`}</div>`).join('')}</div>`;
 }
 
-async function contactsCard() {
-  if (!memoryConfigured()) return '<p class="muted">FalkorDB is not configured (FALKORDB_HOST).</p>';
-  const [contacts, projects, counts] = await Promise.all([listContacts(), listProjects(), messageCounts()]);
-  const status = memoryStatus.ok ? '<span class="pill on">FalkorDB connected</span>' : `<span class="pill off">FalkorDB unreachable</span> <span class="muted">${esc(memoryStatus.error || '')}</span>`;
-  const contactRows = contacts.map((c) => `<div class="reply">
-<div class="meta"><b>${esc(c.name || '(no name)')}</b>${c.phone ? ` · +${esc(c.phone)}` : ' · matched by WhatsApp name'} · <span class="pill ${c.mode === 'auto' ? 'on' : ''}">${c.mode === 'auto' ? 'auto-send' : 'draft for me'}</span>${c.locationOk ? ' · <span class="pill on">📍 sees location</span>' : ''} · ${counts[c.id] || 0} messages stored</div>
-<p class="in">Projects: ${esc(c.projects.join(', ') || 'none')}${c.notes ? ` · ${esc(c.notes)}` : ''}</p>
-<form method="post" action="/contact-delete" class="row"><input type="hidden" name="id" value="${esc(c.id)}"><button class="danger">Delete contact and messages</button></form></div>`).join('');
-  const projectRows = projects.map((p) => `<div class="reply">
-<div class="meta"><b>${esc(p.name)}</b> · reads memory projects: ${esc(p.aliases || p.name.toLowerCase())} · ${p.contacts} contacts</div>
+async function people() {
+  if (!memoryConfigured()) return { contacts: [], projects: [], counts: {}, error: 'FalkorDB is not configured (FALKORDB_HOST).' };
+  try {
+    const [contacts, projects, counts] = await Promise.all([listContacts(), listProjects(), messageCounts()]);
+    return { contacts, projects, counts };
+  } catch (err) {
+    return { contacts: [], projects: [], counts: {}, error: err?.message || String(err) };
+  }
+}
+
+function contactsView(pp) {
+  const status = pp.error ? `<div class="msg err">FalkorDB: ${esc(pp.error)}</div>`
+    : memoryStatus.ok ? '' : `<div class="msg err">FalkorDB unreachable ${esc(memoryStatus.error || '')}</div>`;
+  const contactRows = pp.contacts.map((c) => `<div class="reply person"><div class="av">${initial(c.name)}</div><div class="body">
+<div><b>${esc(c.name || '(no name)')}</b> <span class="muted">${c.phone ? `+${esc(c.phone)}` : 'matched by WhatsApp name'}</span></div>
+<div class="meta"><span class="pill ${c.mode === 'auto' ? 'on' : ''}">${c.mode === 'auto' ? 'auto-send' : 'draft for me'}</span>${c.locationOk ? ' <span class="pill on">📍 sees location</span>' : ''} · ${pp.counts[c.id] || 0} messages stored</div>
+<p class="in">${esc(c.projects.join(', ') || 'No projects')}${c.notes ? ` · ${esc(c.notes)}` : ''}</p>
+<form method="post" action="/contact-delete" class="row"><input type="hidden" name="id" value="${esc(c.id)}"><button class="danger sm">Delete contact and messages</button></form></div></div>`).join('');
+  const projectRows = pp.projects.map((p) => `<div class="reply">
+<div><b>${esc(p.name)}</b> <span class="muted">· ${p.contacts} contact${p.contacts === 1 ? '' : 's'}</span></div>
+<div class="meta">Reads memory projects: ${esc(p.aliases || p.name.toLowerCase())}</div>
 ${p.notes ? `<p class="in">${esc(p.notes)}</p>` : ''}
-<form method="post" action="/project-delete" class="row"><input type="hidden" name="name" value="${esc(p.name)}"><button class="danger">Delete project</button></form></div>`).join('');
-  return `<p>${status}</p>
-<h2 style="margin-top:1rem">Contacts</h2>${contactRows || '<p class="muted">No contacts yet.</p>'}
-<form method="post" action="/contact"><h2 style="margin-top:1rem">Add or update a contact</h2>
+<form method="post" action="/project-delete" class="row"><input type="hidden" name="name" value="${esc(p.name)}"><button class="danger sm">Delete project</button></form></div>`).join('');
+  return `${status}<div class="grid g2">
+${card(`Contacts <span class="muted">${pp.contacts.length}</span>`, `<div class="replies">${contactRows || '<p class="empty">No contacts yet.</p>'}</div>`)}
+${card('Add or update a contact', `<form method="post" action="/contact">
 <label for="c_phone">Phone (country code + number)</label><input id="c_phone" name="phone" type="text" inputmode="numeric" placeholder="9779812345678">
 <label for="c_name">Name (if no phone: their WhatsApp name, exactly)</label><input id="c_name" name="name" type="text" placeholder="Pradeep Gurung">
 <label for="c_projects">Projects (comma separated)</label><input id="c_projects" name="projects" type="text" placeholder="Beema365, Beemasamiti">
 <label for="c_mode">When they ask about a project</label><select id="c_mode" name="mode"><option value="draft">Send me a draft to approve</option><option value="auto">Auto-send the reply</option></select>
 <p class="help">Auto-send only works for contacts with a phone number, and only when the answer is in memory; otherwise you get a draft.</p>
-<label><input type="checkbox" name="locationOk" style="width:auto;margin-right:.5rem">Can see my location (the bot tells them the place when they ask where I am)</label>
+<div class="check"><input type="checkbox" id="c_loc" name="locationOk"><label for="c_loc">Can see my location<span class="help" style="display:block">The bot tells them the place when they ask where you are.</span></label></div>
 <label for="c_notes">Notes about this contact (the AI sees these)</label><textarea id="c_notes" name="notes" style="min-height:5rem" placeholder="Client contact at ... Prefers Roman Nepali."></textarea>
-<div class="row"><button>Save contact</button></div></form>
-<h2 style="margin-top:1.4rem">Projects</h2>${projectRows || '<p class="muted">No projects yet.</p>'}
-<form method="post" action="/project"><h2 style="margin-top:1rem">Add or update a project</h2>
+<div class="row"><button>Save contact</button></div></form>`)}
+${card(`Projects <span class="muted">${pp.projects.length}</span>`, `<div class="replies">${projectRows || '<p class="empty">No projects yet.</p>'}</div>`)}
+${card('Add or update a project', `<form method="post" action="/project">
 <label for="p_name">Project name</label><input id="p_name" name="name" type="text" placeholder="Beema365" required>
 <label for="p_aliases">Memory graph projects to read (comma separated)</label><input id="p_aliases" name="aliases" type="text" placeholder="beemasamiti, beema-api">
 <p class="help">Names of Project nodes in your FalkorDB "memory" graph. Their active facts (except debugging gotchas) are given to the AI.</p>
 <label for="p_notes">What the bot may tell contacts about it</label><textarea id="p_notes" name="notes" style="min-height:7rem" placeholder="Status, timelines, prices you've already agreed, who to contact..."></textarea>
-<div class="row"><button>Save project</button></div></form>`;
+<div class="row"><button>Save project</button></div></form>`)}</div>`;
 }
 
 function statusCard(state) {
   if (state.status === 'connected') {
     return `<p><span class="pill on">connected</span> as <b>+${esc((state.me || '').split('@')[0])}</b></p>
-<form method="post" action="/unlink"><button class="danger">Unlink WhatsApp</button></form>`;
+<form method="post" action="/unlink" class="row"><button class="danger">Unlink WhatsApp</button></form>`;
   }
   return `<p><span class="pill off">${esc(state.status)}</span></p>
 ${state.qrImg ? `<p>WhatsApp Business → Settings → <b>Linked devices</b> → <b>Link a device</b>, then scan:</p><img class="qr" src="${state.qrImg}" alt="WhatsApp QR code">` : ''}
 ${state.pairingCode ? `<p>Or enter this code on your phone (Link with phone number instead):</p><code class="pair">${esc(state.pairingCode)}</code>` : ''}
-<form method="post" action="/pair" class="row"><input name="phone" type="text" inputmode="numeric" placeholder="9779812345678" class="phone" required><button class="ghost">Get pairing code</button></form>
+<form method="post" action="/pair" class="row"><input name="phone" type="text" inputmode="numeric" placeholder="9779812345678" required><button class="ghost">Get pairing code</button></form>
 <p class="muted">Pairing code: country code + number, digits only. This card refreshes itself.</p>`;
 }
 
@@ -266,7 +369,7 @@ function field(f, s) {
   const id = `f_${f.key}`;
   switch (f.type) {
     case 'bool':
-      return `<div class="check"><input type="checkbox" id="${id}" name="${f.key}" ${v ? 'checked' : ''}><label for="${id}">${esc(f.label)}</label></div>${help}`;
+      return `<div class="check"><input type="checkbox" id="${id}" name="${f.key}" ${v ? 'checked' : ''}><label for="${id}">${esc(f.label)}${f.help ? `<span class="help" style="display:block">${esc(f.help)}</span>` : ''}</label></div>`;
     case 'secret':
       return `<label for="${id}">${esc(f.label)} ${v ? `<span class="pill on">set · …${esc(String(v).slice(-4))}</span>` : '<span class="pill off">not set</span>'}</label>
 <input id="${id}" name="${f.key}" type="password" autocomplete="off" placeholder="${v ? 'Leave empty to keep the current key' : 'Paste a key'}">${help}`;
@@ -275,43 +378,133 @@ function field(f, s) {
     case 'number':
       return `<label for="${id}">${esc(f.label)}</label><input id="${id}" name="${f.key}" type="number" min="${f.min}" max="${f.max}" value="${esc(v)}" required>${help}`;
     case 'prompt':
-      return `<label for="${id}">${esc(f.label)}</label><textarea id="${id}" name="${f.key}" spellcheck="false">${esc(v)}</textarea>${help || '<p class="help">Clear the box to restore the default.</p>'}`;
+      return `<label for="${id}">${esc(f.label)}</label><textarea class="mono" id="${id}" name="${f.key}" spellcheck="false">${esc(v)}</textarea>${help || '<p class="help">Clear the box to restore the default.</p>'}`;
     default:
       return `<label for="${id}">${esc(f.label)}</label><input id="${id}" name="${f.key}" type="text" value="${esc(v)}">${help}`;
   }
 }
 
+const VIEWS = [
+  ['overview', '◫', 'Overview'],
+  ['drafts', '✎', 'Drafts'],
+  ['replies', '↩', 'Replies'],
+  ['contacts', '☺', 'Contacts'],
+  ['style', '✦', 'Your style'],
+  ['location', '⌖', 'Location'],
+  ['ai', '◇', 'AI'],
+  ['whatsapp', '◉', 'WhatsApp'],
+  ['settings', '⚙', 'Settings'],
+];
+
 async function dashboard(state, flash, errors) {
   const s = settings();
   const groups = [...new Set(FIELDS.map((f) => f.group))];
   const u = usage();
+  const k = keyStatus();
+  const pp = await people();
+  const pending = recentDrafts().filter((d) => d.status === 'pending').length;
+  const days = dailyReplies(14);
+  const today = days.at(-1).total;
+  const week = days.slice(-7).reduce((a, d) => a + d.total, 0);
+  const lastWeek = days.slice(0, 7).reduce((a, d) => a + d.total, 0);
+  const st = styleStats();
+  const loc = lastLocation();
+  const connected = state.status === 'connected';
   const [kind, text] = flash === 'draft' && lastDraftResult ? [lastDraftResult.startsWith('✅') || lastDraftResult.startsWith('🗑') ? 'ok' : 'err', lastDraftResult] : FLASH[flash] || [];
-  const body = `<div class="top"><h1>🤖 आदर्शको बोट</h1><form method="post" action="/logout"><button class="ghost">Sign out</button></form></div>
-${text ? `<div class="msg ${kind}">${esc(text)}</div>` : ''}
-${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` : ''}
-<section class="card"><h2>WhatsApp</h2><div id="status">${statusCard(state)}</div></section>
-<section class="card"><h2>Drafts from memory</h2>${draftsCard()}</section>
-<section class="card"><h2>Auto replies</h2>${repliesCard()}</section>
-<section class="card"><h2>Contacts &amp; projects</h2>${await contactsCard()}</section>
-<section class="card"><h2>Your style</h2>${styleCard()}</section>
-<section class="card"><h2>Location</h2>${(() => { const l = lastLocation(); return l ? `<p>📍 <b>${esc(l.place)}</b>${l.area ? `, ${esc(l.area)}` : ''} <span class="muted">· ${esc(when(l.at))}</span></p>` : '<p class="muted">No location yet. Turn on location sharing in the phone app.</p>'; })()}<p class="muted">Only the place name is kept, never coordinates. Contacts marked "can see my location" get it when they ask where you are.</p></section>
-<section class="card"><h2>AI</h2>
-<p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${(() => { const k = keyStatus(); return `${k.total} key${k.total === 1 ? '' : 's'}${k.resting ? `, ${k.resting} resting after quota errors` : ''}`; })()} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
-${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
-<form method="post" action="/test" class="row"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}"><button class="ghost">Test an auto-reply</button></form>
-${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms with the settings saved at the time</p>` : ''}
-${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger">Remove all API keys</button></form>' : ''}</section>
-<form method="post" action="/settings">
-${groups.map((g) => `<section class="card"><h2>${esc(g)}</h2>${FIELDS.filter((f) => f.group === g).map((f) => field(f, s)).join('')}</section>`).join('')}
-<div class="row" style="margin-bottom:1rem"><button>Save settings</button></div></form>
-<section class="card"><h2>Change password</h2><form method="post" action="/password">
+  const badge = { drafts: pending ? `<span class="badge hot">${pending}</span>` : '', contacts: pp.contacts.length ? `<span class="badge">${pp.contacts.length}</span>` : '' };
+
+  const aiChip = !llmEnabled() ? '<span class="chip bad"><i></i>Gemini off</span>'
+    : k.resting === k.total ? '<span class="chip bad"><i></i>All Gemini keys resting</span>'
+      : lastAiError ? '<span class="chip warn"><i></i>Gemini: last call failed</span>' : '<span class="chip ok"><i></i>Gemini ready</span>';
+  const chips = `<div class="chips"><span class="chip ${connected ? 'ok' : 'bad'}"><i></i>WhatsApp ${connected ? 'connected' : esc(state.status)}</span>
+${aiChip}<span class="chip ${pp.error || !memoryStatus.ok ? 'bad' : 'ok'}"><i></i>FalkorDB</span></div>`;
+
+  const delta = week - lastWeek;
+  const overview = `<div class="kpis">
+<a class="kpi" href="#replies"><div class="k">Auto replies today</div><div class="v">${today}</div><div class="d">${week} in 7 days${lastWeek || week ? ` · ${delta >= 0 ? '+' : '−'}${Math.abs(delta)} vs the week before` : ''}</div></a>
+<a class="kpi" href="#drafts"><div class="k">Drafts waiting</div><div class="v">${pending}</div><div class="d">${pending ? 'need your OK' : 'all clear'}</div></a>
+<a class="kpi" href="#ai"><div class="k">Gemini this hour</div><div class="v">${u.usedThisHour}<span class="muted"> / ${s.maxLlmPerHour}</span></div><div class="d">${k.total} key${k.total === 1 ? '' : 's'}${k.resting ? `, ${k.resting} resting` : ''}</div></a>
+<a class="kpi" href="#location"><div class="k">Where you are</div><div class="v s">${loc ? `📍 ${esc(loc.place)}` : '—'}</div><div class="d">${loc ? esc(ago(loc.at)) : 'turn on in the phone app'}</div></a></div>
+<div class="grid g21">
+${card('Auto replies, last 14 days', activityChart())}
+${card('At a glance', `<table>
+<tr><td>Contacts</td><td class="n">${pp.contacts.length}</td></tr>
+<tr><td>Can see your location</td><td class="n">${pp.contacts.filter((c) => c.locationOk).length}</td></tr>
+<tr><td>Projects</td><td class="n">${pp.projects.length}</td></tr>
+<tr><td>Your replies learned</td><td class="n">${st.replies}</td></tr>
+<tr><td>Reply as me</td><td class="n">${s.meReplies ? '<span class="pill on">on</span>' : '<span class="pill">off</span>'}</td></tr>
+<tr><td>Away replies</td><td class="n">${s.dmAway ? '<span class="pill on">on</span>' : '<span class="pill">off</span>'}</td></tr>
+<tr><td>Location replies</td><td class="n">${s.locationReplies ? '<span class="pill on">on</span>' : '<span class="pill">off</span>'}</td></tr>
+</table>`)}</div>
+<div class="grid g2">
+${card('Waiting for you', draftsCard(true), '<a href="#drafts">All drafts</a>')}
+${card('Latest replies', repliesCard(6), '<a href="#replies">All replies</a>')}</div>`;
+
+  const ai = `<div class="grid g2">
+${card('Gemini', `<table>
+<tr><td>Status</td><td class="n">${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'}</td></tr>
+<tr><td>Keys</td><td class="n">${k.total}${k.resting ? ` <span class="pill off">${k.resting} resting</span>` : ''}</td></tr>
+<tr><td>Calls this hour</td><td class="n">${u.usedThisHour} / ${s.maxLlmPerHour}</td></tr>
+<tr><td>Model</td><td class="n">${esc(s.geminiModel || '')}</td></tr></table>
+${lastAiError ? `<p class="muted" style="margin-top:.8rem">Last error: ${esc(lastAiError)}</p>` : ''}
+<p class="muted" style="margin-top:.8rem">Add or replace keys in <a href="#settings">Settings › AI</a>, separated by commas.</p>
+${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger sm">Remove all API keys</button></form>' : ''}`)}
+${card('Try a reply', `<form method="post" action="/test" class="row" style="margin-top:0"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}"><button class="ghost">Test</button></form>
+${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms with the settings saved at the time</p>` : '<p class="muted">Sends a sample message through the away-reply prompt.</p>'}`)}</div>`;
+
+  const location = `<div class="grid g2">
+${card('Last place', loc ? `<div class="kpi" style="border:0;padding:0"><div class="v">📍 ${esc(loc.place)}</div><div class="d">${loc.area ? `${esc(loc.area)} · ` : ''}${esc(when(loc.at))} (${esc(ago(loc.at))})</div></div>
+<p class="muted" style="margin-top:.8rem">${Date.now() - loc.at > s.locationMaxAgeMin * 60_000 ? `Older than ${s.locationMaxAgeMin} min, so the bot won't share it until the phone sends a new one.` : 'Fresh: the bot will share this when asked.'}</p>` : '<p class="empty">No location yet. Turn on Location in the phone app.</p>')}
+${card('Who can see it', `${pp.contacts.filter((c) => c.locationOk).map((c) => `<div class="reply person"><div class="av">${initial(c.name)}</div><div class="body"><b>${esc(c.name || '(no name)')}</b><div class="meta">+${esc(c.phone)}</div></div></div>`).join('') || '<p class="empty">Nobody yet. Turn on "Can see my location" for a contact.</p>'}
+<p class="muted" style="margin-top:.6rem">Only the place name is kept, never coordinates. The bot answers "kaha xau?" from these contacts after ${s.locationAfterSec} s if you haven't replied.</p>`)}</div>`;
+
+  const settingsView = `<form method="post" action="/settings"><div class="grid g2">
+${groups.map((g) => card(esc(g), FIELDS.filter((f) => f.group === g).map((f) => field(f, s)).join(''))).join('')}
+${card('Password', '<p class="muted">Changing it signs out every other device and the phone app.</p><div class="row"><a href="#password"><button class="ghost" type="button">Change password</button></a></div>')}</div>
+<div class="save"><span class="muted">Changes apply right away.</span><button>Save settings</button></div></form>
+<section class="card" id="password" style="max-width:520px"><h2>Change password</h2><form method="post" action="/password">
 <label for="cp">Current password</label><input id="cp" name="current" type="password" autocomplete="current-password" required>
 <label for="np">New password (10+ characters)</label><input id="np" name="next" type="password" autocomplete="new-password" minlength="10" required>
 <label for="np2">New password again</label><input id="np2" name="again" type="password" autocomplete="new-password" minlength="10" required>
 <div class="row"><button class="ghost">Change password</button></div></form></section>`;
-  // Refresh only the WhatsApp card, so the settings form isn't reset while you type.
-  const script = `setInterval(async()=>{try{const r=await fetch('/status',{cache:'no-store'});if(r.ok)document.getElementById('status').innerHTML=await r.text();}catch{}},5000);`;
-  return page('Aadarsha bot', body, state.status === 'connected' ? '' : script);
+
+  const views = {
+    overview,
+    drafts: card('Drafts from memory', draftsCard(false)),
+    replies: card(`Auto replies <span class="muted">${recentReplies().length}</span>`, repliesCard()),
+    contacts: contactsView(pp),
+    style: styleCard(),
+    location,
+    ai,
+    whatsapp: `<div style="max-width:560px">${card('WhatsApp', `<div id="status">${statusCard(state)}</div>`)}</div>`,
+    settings: settingsView,
+  };
+
+  const body = `<div class="app"><aside class="side"><div class="brand"><div class="dot">🤖</div><span>आदर्शको बोट</span></div>
+<nav class="nav">${VIEWS.map(([id, ic, name]) => `<a href="#${id}" data-v="${id}"><span class="ic">${ic}</span><span class="lbl">${name}</span>${badge[id] || ''}</a>`).join('')}</nav>
+<div class="foot"><form method="post" action="/logout"><button class="ghost sm">Sign out</button></form></div></aside>
+<div class="content"><div class="bar"><h1 id="title">Overview</h1>${chips}</div>
+${text ? `<div class="msg ${kind}">${esc(text)}</div>` : ''}
+${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` : ''}
+${VIEWS.map(([id, , name]) => `<div class="view" id="v-${id}" data-name="${name}">${views[id]}</div>`).join('')}</div></div>`;
+
+  // Views by URL hash; forms keep the hash so you land back on the same view after saving.
+  // The chart tooltip follows the hovered bar. The WhatsApp card refreshes while not linked.
+  const script = `const ids=${JSON.stringify(VIEWS.map((v) => v[0]))};
+function show(){let h=location.hash.slice(1);let v=ids.includes(h)?h:(h==='password'?'settings':'overview');
+document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));
+document.querySelectorAll('.nav a').forEach(a=>a.classList.toggle('on',a.dataset.v===v));
+document.getElementById('title').textContent=document.getElementById('v-'+v).dataset.name;
+if(h==='password')document.getElementById('password').scrollIntoView();else window.scrollTo(0,0);}
+addEventListener('hashchange',show);show();
+document.addEventListener('submit',e=>{const f=e.target;if(location.hash&&f.action&&!f.action.includes('/logout'))f.action=f.action.split('#')[0]+location.hash;});
+const tip=document.getElementById('tip'),chart=document.getElementById('chart');
+if(chart)chart.querySelectorAll('g[data-tip]').forEach(g=>{g.addEventListener('mouseenter',()=>{const[d,n,s]=g.dataset.tip.split('|');
+tip.innerHTML='';const b=document.createElement('b');b.textContent=n;tip.append(b,d+(s?' · '+s:''));
+const r=g.querySelector('rect').getBoundingClientRect(),c=chart.getBoundingClientRect();tip.style.left=(r.left-c.left+r.width/2)+'px';tip.style.top=(r.top-c.top+8)+'px';tip.style.display='block';});
+g.addEventListener('mouseleave',()=>{tip.style.display='none';});});
+${connected ? '' : "setInterval(async()=>{try{const r=await fetch('/status',{cache:'no-store'});if(r.ok)document.getElementById('status').innerHTML=await r.text();}catch{}},5000);"}`;
+  return page('Aadarsha bot', body, script);
 }
 
 // ---------------------------------------------------------------- JSON API for the phone app
