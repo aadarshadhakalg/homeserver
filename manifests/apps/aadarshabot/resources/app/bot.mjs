@@ -139,9 +139,10 @@ function startAwayTimer(m, chatId, text) {
   st.timer = setTimeout(async () => {
     st.timer = null;
     // Who this is (relationship, "timi" or "tapai", tone), if Aadarsha saved them or their group.
-    const contact = memoryConfigured() ? await matchContact(phonesOf(m.key), m.pushName).catch(() => null) : null;
+    const contact = memoryConfigured() ? await matchContact(await phonesFor(m.key), m.pushName).catch(() => null) : null;
     // First choice: answer the way Aadarsha would, if it's something simple ("bhai", "k cha").
-    if (asMe && text) {
+    // "Where are you?" is only ever answered from his real location (maybeWhere), never made up.
+    if (asMe && text && !asksWhere(text)) {
       const me = await meReply({ history: (history.get(chatId) || []).slice(-8), style: styleFor(chatId, text), contact });
       if (st.cancelled) return; // he answered while the model was thinking
       if (me?.safe && (await reply(chatId, me.reply, undefined, 'me'))) {
@@ -172,10 +173,29 @@ const chatContact = new Map(); // chat key -> contact, so Aadarsha's replies to 
 const phonesOf = (key) =>
   [key.remoteJid, key.remoteJidAlt, key.participantAlt].filter((j) => j?.endsWith('@s.whatsapp.net')).map((j) => j.split('@')[0].split(':')[0]);
 
+// Chats often arrive under a hidden LID with no phone number alongside (2026-12-12: Aashish's
+// "kaha ho" came as 161839…@lid, so Family's numbers didn't match). Baileys keeps the LID ->
+// number mapping in the session store; ask it when the message itself carries no number.
+const lidPhones = new Map();
+async function phonesFor(key) {
+  const direct = phonesOf(key);
+  if (direct.length) return direct;
+  const lids = [key.remoteJid, key.remoteJidAlt, key.participant].filter((j) => j?.endsWith('@lid'));
+  const out = [];
+  for (const lid of lids) {
+    if (!lidPhones.has(lid)) {
+      const pn = await Promise.resolve(sock?.signalRepository?.lidMapping?.getPNForLID?.(lid)).catch(() => null);
+      if (pn) lidPhones.set(lid, pn.split('@')[0].split(':')[0]);
+    }
+    if (lidPhones.has(lid)) out.push(lidPhones.get(lid));
+  }
+  return out;
+}
+
 async function taggedContact(m) {
   if (!memoryConfigured() || !settings().memoryReplies) return null;
   const keys = chatKeys(m.key);
-  const found = await matchContact(phonesOf(m.key), m.key.fromMe ? '' : m.pushName);
+  const found = await matchContact(await phonesFor(m.key), m.key.fromMe ? '' : m.pushName);
   if (found) for (const k of keys) chatContact.set(k, found);
   return found || (m.key.fromMe ? keys.map((k) => chatContact.get(k)).find(Boolean) : null) || null;
 }
@@ -299,7 +319,7 @@ async function maybeWhere(m, chatId, text) {
   if (!s.locationReplies || !memoryConfigured() || !asksWhere(text)) return false;
   const loc = currentLocation(s.locationMaxAgeMin);
   if (!loc) return false;
-  const c = await matchContact(phonesOf(m.key), '');
+  const c = await matchContact(await phonesFor(m.key), '');
   if (!c?.locationOk || c.byName) return false;
   const keys = chatKeys(m.key);
   if (keys.some((k) => whereJobs.has(k))) return true; // already answering this chat

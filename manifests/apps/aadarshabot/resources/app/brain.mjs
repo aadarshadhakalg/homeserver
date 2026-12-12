@@ -263,6 +263,7 @@ export async function meReply({ history, style, contact }) {
   const s = settings();
   const chat = history.map((h) => `${h.name}: ${h.text}`).join('\n');
   const prompt = `${s.mePrompt}
+Never say where Aadarsha is, what he is doing right now, or accept or refuse plans and invitations for him: for those, safe is false.
 
 ${personBlock(contact)}${styleBlock(style)}<chat>
 ${chat}
