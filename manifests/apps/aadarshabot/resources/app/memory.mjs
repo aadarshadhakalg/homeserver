@@ -69,28 +69,50 @@ const bot = (q, p) => run(BOT_GRAPH, q, p);
 
 export const phoneDigits = (s) => String(s || '').replace(/\D/g, '');
 const nameKey = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
-const list = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
+const list = (s) => (Array.isArray(s) ? s : String(s || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
+// Numbers as digits, from "977 981..., +977-984..." or an array; duplicates dropped, order kept.
+const phoneList = (...xs) => [...new Set(xs.flatMap((x) => (Array.isArray(x) ? x : String(x || '').split(/[,;\n]+/))).map(phoneDigits).filter(Boolean))];
+const samePhone = (a, b) => a === b || a.endsWith(b) || b.endsWith(a);
 
 // A contact is found by phone when we have one (reliable), else by WhatsApp name (anyone can set
 // any name, so name-only matches never auto-send: see matchContact's `byName`).
 const contactId = ({ phone, name }) => (phoneDigits(phone) ? `p:${phoneDigits(phone)}` : `n:${nameKey(name)}`);
 
-let cache = { at: 0, contacts: [] };
+let cache = { at: 0, contacts: [], groups: [] };
 const invalidate = () => {
   cache.at = 0;
 };
 
-export async function listContacts() {
-  if (Date.now() - cache.at < 60_000) return cache.contacts;
-  const rows = await bot(
-    `MATCH (c:Contact) OPTIONAL MATCH (c)-[:WORKS_ON]->(p:Project)
-     RETURN c.id AS id, c.phone AS phone, c.name AS name, c.mode AS mode, c.notes AS notes, coalesce(c.locationOk, false) AS locationOk, collect(p.name) AS projects
-     ORDER BY c.name`,
-  );
-  if (!rows) return cache.contacts; // keep the last good list while FalkorDB is away
-  cache = { at: Date.now(), contacts: rows.map((r) => ({ ...r, mode: r.mode === 'auto' ? 'auto' : 'draft' })) };
-  return cache.contacts;
+// Contacts (with all their numbers and the groups they're in) and groups, cached for a minute.
+async function load() {
+  if (Date.now() - cache.at < 60_000) return cache;
+  const [rows, groups] = await Promise.all([
+    bot(
+      `MATCH (c:Contact) OPTIONAL MATCH (c)-[:WORKS_ON]->(p:Project)
+       WITH c, collect(DISTINCT p.name) AS projects
+       OPTIONAL MATCH (c)-[:IN_GROUP]->(g:ContactGroup)
+       RETURN c.id AS id, c.phone AS phone, c.phones AS phones, c.name AS name, c.mode AS mode, c.notes AS notes,
+              coalesce(c.locationOk, false) AS locationOk, projects, collect(DISTINCT g.name) AS groups
+       ORDER BY c.name`,
+    ),
+    bot(
+      `MATCH (g:ContactGroup) OPTIONAL MATCH (g)-[:WORKS_ON]->(p:Project)
+       WITH g, collect(DISTINCT p.name) AS projects
+       OPTIONAL MATCH (c:Contact)-[:IN_GROUP]->(g)
+       RETURN g.name AS name, g.notes AS notes, coalesce(g.locationOk, false) AS locationOk, projects, collect(DISTINCT c.id) AS members
+       ORDER BY g.name`,
+    ),
+  ]);
+  if (!rows || !groups) return cache; // keep the last good lists while FalkorDB is away
+  const contacts = rows.map((r) => ({
+    ...r, mode: r.mode === 'auto' ? 'auto' : 'draft', phones: phoneList(r.phone, r.phones || []), notes: r.notes || '',
+  }));
+  cache = { at: Date.now(), contacts, groups: groups.map((g) => ({ ...g, notes: g.notes || '' })) };
+  return cache;
 }
+
+export const listContacts = async () => (await load()).contacts;
+export const listGroups = async () => (await load()).groups;
 
 export async function listProjects() {
   return (
@@ -118,14 +140,28 @@ export async function deleteProject(name) {
 }
 
 // locationOk: may this contact be told where Aadarsha is. Left out (undefined) = keep as it was.
-export async function saveContact({ phone, name, projects, mode, notes, locationOk }) {
-  const c = { phone: phoneDigits(phone), name: String(name || '').trim().slice(0, 80) };
+const flag = (v) => (v === undefined || v === null ? null : v === true || v === 'on' || v === 'true');
+
+// phone is the main number (it names the contact); phones adds the others (same person, other
+// SIMs or WhatsApp Business). groups, when given, replaces the contact's groups by name.
+export async function saveContact({ phone, phones, name, projects, mode, notes, locationOk, groups }) {
+  const all = phoneList(phone, phones);
+  const c = { phone: all[0] || '', name: String(name || '').trim().slice(0, 80) };
   if (!c.phone && !c.name) return 'Give a phone number or a WhatsApp name.';
-  if (c.phone && c.phone.length < 8) return 'Phone: country code + number, e.g. 9779812345678.';
+  const short = all.find((p) => p.length < 8);
+  if (short) return `Phone ${short}: country code + number, e.g. 9779812345678.`;
+  if (all.length > 10) return 'At most 10 numbers per contact.';
   const id = contactId(c);
+  invalidate();
+  const owners = (await listContacts()).filter((o) => o.id !== id && o.phones.some((p) => all.some((q) => samePhone(p, q))));
+  const other = owners.find((o) => nameKey(o.name) !== nameKey(c.name));
+  if (other) return `A number here already belongs to ${other.name || `+${other.phone}`}. Remove it there first.`;
+  // Same name: the same person saved once per number. Fold them into this contact, keeping their
+  // stored messages and groups, so "Aashish Dhakal" x4 becomes one contact with four numbers.
+  const absorb = owners.map((o) => o.id);
   const ok = await bot(
     `MERGE (c:Contact {id: $id})
-     SET c.phone = $phone, c.name = $name, c.mode = $mode, c.notes = $notes,
+     SET c.phone = $phone, c.phones = $phones, c.name = $name, c.mode = $mode, c.notes = $notes,
          c.locationOk = CASE WHEN $locationOk IS NULL THEN coalesce(c.locationOk, false) ELSE $locationOk END
      WITH c
      OPTIONAL MATCH (c)-[old:WORKS_ON]->(:Project) DELETE old
@@ -135,12 +171,65 @@ export async function saveContact({ phone, name, projects, mode, notes, location
      MERGE (c)-[:WORKS_ON]->(p)
      RETURN count(p)`,
     {
-      id, ...c, mode: mode === 'auto' ? 'auto' : 'draft', notes: String(notes || '').slice(0, 4000), projects: list(projects),
-      locationOk: locationOk === undefined || locationOk === null ? null : locationOk === true || locationOk === 'on' || locationOk === 'true',
+      id, ...c, phones: all, mode: mode === 'auto' ? 'auto' : 'draft', notes: String(notes || '').slice(0, 4000), projects: list(projects),
+      locationOk: flag(locationOk),
     },
   );
+  if (ok && absorb.length) {
+    await bot(
+      `MATCH (c:Contact {id: $id}), (o:Contact) WHERE o.id IN $absorb
+       OPTIONAL MATCH (m:Message)-[w:WITH]->(o)
+       FOREACH (_ IN CASE WHEN m IS NULL THEN [] ELSE [1] END | CREATE (m)-[:WITH]->(c))
+       RETURN count(m)`,
+      { id, absorb },
+    );
+    await bot(
+      `MATCH (c:Contact {id: $id}), (o:Contact)-[:IN_GROUP]->(g:ContactGroup) WHERE o.id IN $absorb MERGE (c)-[:IN_GROUP]->(g) RETURN count(g)`,
+      { id, absorb },
+    );
+    await bot('MATCH (o:Contact) WHERE o.id IN $absorb DETACH DELETE o', { absorb });
+  }
+  if (ok && groups !== undefined && groups !== null) {
+    await bot(
+      `MATCH (c:Contact {id: $id}) OPTIONAL MATCH (c)-[old:IN_GROUP]->(:ContactGroup) DELETE old
+       WITH DISTINCT c UNWIND $groups AS gname MERGE (g:ContactGroup {name: gname}) MERGE (c)-[:IN_GROUP]->(g) RETURN count(g)`,
+      { id, groups: list(groups).map((g) => g.slice(0, 60)) },
+    );
+  }
   invalidate();
   return ok ? null : 'Could not reach FalkorDB.';
+}
+
+// A group shares its projects, notes and location permission with every member, on top of
+// their own. members, when given, are contact ids and replace the member list.
+export async function saveGroup({ name, notes, projects, locationOk, members, rename }) {
+  name = String(name || '').trim().slice(0, 60);
+  if (!name) return 'Group name is required.';
+  const from = String(rename || '').trim() || name;
+  const ok = await bot(
+    `MERGE (g:ContactGroup {name: $from})
+     SET g.name = $name, g.notes = $notes,
+         g.locationOk = CASE WHEN $locationOk IS NULL THEN coalesce(g.locationOk, false) ELSE $locationOk END
+     WITH g OPTIONAL MATCH (g)-[old:WORKS_ON]->(:Project) DELETE old
+     WITH DISTINCT g UNWIND $projects AS pname MERGE (p:Project {name: pname}) MERGE (g)-[:WORKS_ON]->(p)
+     RETURN count(p)`,
+    { from, name, notes: String(notes || '').slice(0, 4000), projects: list(projects), locationOk: flag(locationOk) },
+  );
+  if (ok && members !== undefined && members !== null) {
+    await bot(
+      `MATCH (g:ContactGroup {name: $name}) OPTIONAL MATCH (:Contact)-[old:IN_GROUP]->(g) DELETE old
+       WITH DISTINCT g UNWIND $members AS mid MATCH (c:Contact {id: mid}) MERGE (c)-[:IN_GROUP]->(g) RETURN count(c)`,
+      { name, members: list(members) },
+    );
+  }
+  invalidate();
+  return ok ? null : 'Could not reach FalkorDB.';
+}
+
+// Removes the group only; its members stay as contacts.
+export async function deleteGroup(name) {
+  await bot('MATCH (g:ContactGroup {name: $name}) DETACH DELETE g', { name: String(name || '') });
+  invalidate();
 }
 
 // Removes the contact and every message stored with them.
@@ -150,13 +239,24 @@ export async function deleteContact(id) {
 }
 
 // phones: digits of the chat's phone number(s); pushName: the sender's WhatsApp name.
+// Any of a contact's numbers matches. The result carries what their groups add: projects,
+// notes and location permission (so "Family" can see where you are without ticking each person).
 export async function matchContact(phones, pushName) {
-  const contacts = await listContacts();
-  const byPhone = contacts.find((c) => c.phone && phones.some((p) => p === c.phone || p.endsWith(c.phone) || c.phone.endsWith(p)));
-  if (byPhone) return { ...byPhone, byName: false };
+  const { contacts, groups } = await load();
+  const withGroups = (c) => {
+    const gs = groups.filter((g) => c.groups.includes(g.name));
+    return {
+      ...c,
+      projects: [...new Set([...c.projects, ...gs.flatMap((g) => g.projects)])],
+      notes: [c.notes, ...gs.filter((g) => g.notes).map((g) => `(${g.name} group) ${g.notes}`)].filter(Boolean).join('\n'),
+      locationOk: c.locationOk || gs.some((g) => g.locationOk),
+    };
+  };
+  const byPhone = contacts.find((c) => c.phones.length && phones.some((p) => c.phones.some((q) => samePhone(p, q))));
+  if (byPhone) return { ...withGroups(byPhone), byName: false };
   const n = nameKey(pushName);
-  const byName = n && contacts.find((c) => !c.phone && nameKey(c.name) === n);
-  return byName ? { ...byName, byName: true } : null;
+  const byName = n && contacts.find((c) => !c.phones.length && nameKey(c.name) === n);
+  return byName ? { ...withGroups(byName), byName: true } : null;
 }
 
 // ---------------------------------------------------------------- conversation log
@@ -216,8 +316,8 @@ function rank(facts, query, keep) {
 export async function projectContext(contact, incoming) {
   const projects =
     (await bot(
-      `MATCH (:Contact {id: $id})-[:WORKS_ON]->(p:Project) RETURN p.name AS name, p.aliases AS aliases, p.notes AS notes`,
-      { id: contact.id },
+      `MATCH (p:Project) WHERE p.name IN $names RETURN p.name AS name, p.aliases AS aliases, p.notes AS notes`,
+      { names: contact.projects || [] },
     )) || [];
   const aliases = [...new Set(projects.flatMap((p) => [p.name.toLowerCase(), ...list(p.aliases)]))];
   let facts = [];
