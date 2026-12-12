@@ -70,7 +70,7 @@ const num = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? 
 // Every editable setting: how the dashboard shows it and how a submitted value is checked.
 // Empty text/prompt fields fall back to the default, so clearing a box restores it.
 export const FIELDS = [
-  { group: 'AI', key: 'geminiApiKey', label: 'Gemini API key', type: 'secret', def: env.GEMINI_API_KEY || '', help: 'Leave empty to keep the current key. Without a key the bot uses its built-in lines.' },
+  { group: 'AI', key: 'geminiApiKey', label: 'Gemini API keys', type: 'secret', def: env.GEMINI_API_KEY || '', help: 'One or more keys, separated by commas. When one runs out of quota the bot moves to the next. Saving replaces all keys; leave empty to keep the current ones. Without a key the bot uses its built-in lines.' },
   { group: 'AI', key: 'geminiModel', label: 'Gemini model', type: 'text', def: env.GEMINI_MODEL || 'gemini-3.5-flash', help: 'Pinned model id, e.g. gemini-3.5-flash.' },
   { group: 'AI', key: 'thinkingLevel', label: 'Thinking level', type: 'select', options: ['MINIMAL', 'LOW', 'MEDIUM', 'HIGH'], def: env.GEMINI_THINKING || 'MINIMAL', help: 'MINIMAL ≈ 2-3 s per reply; LOW ≈ 8 s.' },
   { group: 'AI', key: 'maxLlmPerHour', label: 'Max AI replies per hour', type: 'number', min: 0, max: 10000, def: num(env.MAX_LLM_PER_HOUR, 120), help: 'Caps the bill. Past it the bot uses built-in lines.' },

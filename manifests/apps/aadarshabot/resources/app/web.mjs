@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { lastAiError, llmEnabled, refreshStyleProfile, testReply, usage } from './brain.mjs';
+import { keyStatus, lastAiError, llmEnabled, refreshStyleProfile, testReply, usage } from './brain.mjs';
 import { recentDrafts } from './drafts.mjs';
 import {
   deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
@@ -296,11 +296,11 @@ ${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` 
 <section class="card"><h2>Your style</h2>${styleCard()}</section>
 <section class="card"><h2>Location</h2>${(() => { const l = lastLocation(); return l ? `<p>📍 <b>${esc(l.place)}</b>${l.area ? `, ${esc(l.area)}` : ''} <span class="muted">· ${esc(when(l.at))}</span></p>` : '<p class="muted">No location yet. Turn on location sharing in the phone app.</p>'; })()}<p class="muted">Only the place name is kept, never coordinates. Contacts marked "can see my location" get it when they ask where you are.</p></section>
 <section class="card"><h2>AI</h2>
-<p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
+<p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${(() => { const k = keyStatus(); return `${k.total} key${k.total === 1 ? '' : 's'}${k.resting ? `, ${k.resting} resting after quota errors` : ''}`; })()} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
 ${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
 <form method="post" action="/test" class="row"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}"><button class="ghost">Test an auto-reply</button></form>
 ${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms with the settings saved at the time</p>` : ''}
-${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger">Remove API key</button></form>' : ''}</section>
+${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger">Remove all API keys</button></form>' : ''}</section>
 <form method="post" action="/settings">
 ${groups.map((g) => `<section class="card"><h2>${esc(g)}</h2>${FIELDS.filter((f) => f.group === g).map((f) => field(f, s)).join('')}</section>`).join('')}
 <div class="row" style="margin-bottom:1rem"><button>Save settings</button></div></form>

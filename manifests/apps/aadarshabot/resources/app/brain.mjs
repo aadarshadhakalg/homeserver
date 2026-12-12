@@ -6,19 +6,36 @@ import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { settings } from './settings.mjs';
 import { profileSamples, profileStale, saveProfile, styleStats } from './style.mjs';
 
-let client = null;
-let clientKey = null;
-function getClient() {
-  const key = settings().geminiApiKey;
-  if (!key) return null;
-  if (key !== clientKey) {
-    client = new GoogleGenAI({ apiKey: key });
-    clientKey = key;
-  }
-  return client;
-}
+// Several keys can be saved (comma or space separated). A key that answers 429 (quota) or
+// 401/403 (bad key) rests for a while and the call moves straight on to the next one.
+const clients = new Map(); // key -> GoogleGenAI
+const restingUntil = new Map(); // key -> ms
+export const apiKeys = () => [...new Set(String(settings().geminiApiKey || '').split(/[\s,]+/).filter(Boolean))];
+const clientFor = (key) => {
+  if (!clients.has(key)) clients.set(key, new GoogleGenAI({ apiKey: key }));
+  return clients.get(key);
+};
+let nextKey = 0; // the key that last worked goes first
 
-export const llmEnabled = () => Boolean(settings().geminiApiKey);
+export const llmEnabled = () => apiKeys().length > 0;
+
+/** For the dashboard: how many keys, and how many are resting after a quota or key error. */
+export const keyStatus = () => {
+  const keys = apiKeys();
+  const now = Date.now();
+  return { total: keys.length, resting: keys.filter((k) => (restingUntil.get(k) || 0) > now).length };
+};
+
+// How long to leave a key alone after an error, or 0 to not try another key.
+function restFor(err) {
+  const status = err instanceof ApiError ? err.status : 0;
+  const msg = String(err?.message || '');
+  if (status === 401 || status === 403 || /API_KEY_INVALID|API key not valid|API key expired/i.test(msg)) return 6 * 3600_000; // revoked or wrong key
+  if (status !== 429) return 0;
+  if (/per ?day|PerDay|daily/i.test(msg)) return 3600_000; // daily quota: check again in an hour
+  const m = msg.match(/retry in ([\d.]+)s/i) || msg.match(/"retryDelay":\s*"(\d+)s"/);
+  return m ? Math.max(10_000, Number(m[1]) * 1000) : 60_000; // per-minute limit
+}
 
 let windowStart = Date.now();
 let usedThisHour = 0;
@@ -36,12 +53,34 @@ export let lastAiError = null;
 
 // opts: systemInstruction and thinkingLevel override the dashboard defaults for one call.
 async function generate(contents, maxOutputTokens, opts = {}) {
-  const ai = getClient();
-  if (!ai || !budgetOk()) return null;
+  const keys = apiKeys();
+  if (!keys.length || !budgetOk()) return null;
   usedThisHour++;
+  const now = Date.now();
+  const order = keys.map((_, i) => keys[(nextKey + i) % keys.length]);
+  const ready = order.filter((k) => (restingUntil.get(k) || 0) <= now);
+  if (!ready.length) {
+    lastAiError = `${new Date().toISOString()} all ${keys.length} Gemini keys are resting after quota errors`;
+    return null;
+  }
+  for (const key of ready) {
+    const out = await generateWith(key, contents, maxOutputTokens, opts);
+    if (out.ok) {
+      nextKey = keys.indexOf(key);
+      return out.text;
+    }
+    const rest = restFor(out.err);
+    if (!rest) return null; // not a key problem (timeout, bad request): another key won't help
+    restingUntil.set(key, Date.now() + rest);
+    console.warn(`gemini key …${key.slice(-4)} resting ${Math.round(rest / 1000)}s, trying the next key`);
+  }
+  return null;
+}
+
+async function generateWith(key, contents, maxOutputTokens, opts) {
   const s = settings();
   try {
-    const response = await ai.models.generateContent({
+    const response = await clientFor(key).models.generateContent({
       model: s.geminiModel,
       contents,
       config: {
@@ -51,15 +90,15 @@ async function generate(contents, maxOutputTokens, opts = {}) {
         abortSignal: AbortSignal.timeout(s.aiTimeoutSec * 1000),
       },
     });
-    if (response.promptFeedback?.blockReason) return null;
+    if (response.promptFeedback?.blockReason) return { ok: true, text: null };
     // WhatsApp bolds with *one* asterisk; Markdown's ** would show up literally.
     const text = (response.text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim();
     lastAiError = null;
-    return text || null;
+    return { ok: true, text: text || null };
   } catch (err) {
-    lastAiError = `${new Date().toISOString()} ${err instanceof ApiError ? `HTTP ${err.status}: ` : ''}${(err?.message || String(err)).slice(0, 200)}`;
+    lastAiError = `${new Date().toISOString()} key …${key.slice(-4)} ${err instanceof ApiError ? `HTTP ${err.status}: ` : ''}${(err?.message || String(err)).slice(0, 200)}`;
     console.error('gemini call failed', lastAiError);
-    return null;
+    return { ok: false, err };
   }
 }
 
