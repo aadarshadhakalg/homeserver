@@ -119,6 +119,7 @@ const chatKeys = (key) => [...new Set([key.remoteJid, key.remoteJidAlt].filter(B
 
 function ownerReplied(key) {
   for (const k of chatKeys(key)) {
+    convoUntil.delete(k); // he's talking himself now
     for (const map of [away, memoryJobs, whereJobs]) {
       const st = map.get(k);
       if (!st) continue;
@@ -129,13 +130,28 @@ function ownerReplied(key) {
   }
 }
 
+// Once the bot has answered someone (as Aadarsha, or with his location), it stays in the
+// conversation: follow-ups for the next CONVO_MS are answered at once, without the cooldown.
+// His own reply in the chat ends it.
+const CONVO_MS = 15 * 60_000;
+const convoUntil = new Map(); // chat key -> ms
+const inConvo = (keys) => keys.some((k) => (convoUntil.get(k) || 0) > Date.now());
+const openConvo = (keys) => keys.forEach((k) => convoUntil.set(k, Date.now() + CONVO_MS));
+
 function startAwayTimer(m, chatId, text) {
   const keys = chatKeys(m.key);
-  const existing = keys.map((k) => away.get(k)).find(Boolean);
-  if (existing && (existing.timer || Date.now() - existing.sentAt < settings().awayCooldownMin * 60_000)) return;
-  const st = { keys, sentAt: 0, timer: null };
   const s = settings();
   const asMe = s.meReplies && llmEnabled();
+  const followUp = asMe && inConvo(keys);
+  const existing = keys.map((k) => away.get(k)).find(Boolean);
+  if (existing?.timer && !followUp) return;
+  if (existing && !followUp && Date.now() - existing.sentAt < s.awayCooldownMin * 60_000) return;
+  if (existing?.timer) {
+    // A newer message in the same conversation replaces the pending answer.
+    clearTimeout(existing.timer);
+    existing.cancelled = true;
+  }
+  const st = { keys, sentAt: existing?.sentAt || 0, timer: null };
   st.timer = setTimeout(async () => {
     st.timer = null;
     // Who this is (relationship, "timi" or "tapai", tone), if Aadarsha saved them or their group.
@@ -147,18 +163,32 @@ function startAwayTimer(m, chatId, text) {
       if (st.cancelled) return; // he answered while the model was thinking
       if (me?.safe && (await reply(chatId, me.reply, undefined, 'me'))) {
         st.sentAt = Date.now();
+        openConvo(keys);
         pushHistory(chatId, 'आदर्श', me.reply);
         recordBotOutcome({ chatId, chatName: m.pushName, incoming: text, bot: me.reply, outcome: 'auto' });
         return logged('me', m, text, me.reply);
       }
+      // Something only he can decide ("chautari for tea?"): from people he saved, send it to
+      // him as a draft with a suggested answer instead of staying silent.
+      if (me && !me.safe && contact && !contact.byName) {
+        const label = contactLabel(contact);
+        const id = addDraft({ chatId, contactId: contact.id, contactName: label, projects: '', incoming: text.slice(0, 600), text: me.suggest || '' });
+        await reply(
+          selfChat(),
+          `💬 *${label}* needs you${contact.relation ? ` (${contact.relation})` : ''}:\n${text.slice(0, 600)}\n\n` +
+            (me.suggest ? `Suggested reply:\n${me.suggest}\n\n!send ${id} · !edit ${id} <your text> · !skip ${id}` : `!edit ${id} <your reply> · !skip ${id}`),
+        );
+        return;
+      }
     }
     if (!settings().dmAway) return; // nothing sent, so no cooldown either
+    if (followUp && Date.now() - st.sentAt < s.awayCooldownMin * 60_000) return; // no away-line spam in a conversation
     st.sentAt = Date.now();
     const out = (await awayMessage({ history: history.get(chatId) || [], contact })) || randomAwayLine();
     pushHistory(chatId, 'बोट', out);
     await reply(chatId, out);
     await logged('personal', m, text || '(voice/photo/sticker)', out);
-  }, (asMe ? s.meAfterSec : s.awayAfterSec) * 1000);
+  }, (followUp ? 0 : asMe ? s.meAfterSec : s.awayAfterSec) * 1000);
   for (const k of keys) away.set(k, st);
 }
 
@@ -331,6 +361,7 @@ async function maybeWhere(m, chatId, text) {
     if (!fresh) return;
     const out = whereReply(text, fresh);
     if (await reply(chatId, out, undefined, 'me')) {
+      openConvo(keys); // "kina?" invites an answer: take the follow-up straight away
       pushHistory(chatId, 'आदर्श', out);
       recordBotOutcome({ chatId, chatName: c.name, incoming: text, bot: out, outcome: 'auto' });
       await logged('me', m, text, out);
@@ -415,7 +446,8 @@ async function onMessage(m, live) {
   // away line, unless Aadarsha replies first.
   if (!isGroup) {
     if (text.trim() && (await maybeWhere(m, chatId, text))) return;
-    if (contact && text.trim() && llmEnabled()) return scheduleMemoryReply(m, chatId, contact);
+    // Project questions only make sense for people with projects (not e.g. Family).
+    if (contact?.projects?.length && text.trim() && llmEnabled()) return scheduleMemoryReply(m, chatId, contact);
     return personalReplyOn() ? startAwayTimer(m, chatId, text) : undefined;
   }
 

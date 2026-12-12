@@ -257,7 +257,8 @@ ${JSON_FORMAT}`;
 // decision, a promise, a time or money is left to him (safe: false).
 const ME_FORMAT = `Answer with only this JSON object, nothing else:
 {"safe": true or false (true only if a short natural reply needs no facts, plans, promises, times, money, opinions on serious matters or knowledge you don't have),
- "reply": "Aadarsha's reply; empty when not safe"}`;
+ "reply": "Aadarsha's reply; empty when not safe",
+ "suggest": "when not safe: a short reply Aadarsha could send himself after deciding (in his style), else empty"}`;
 
 export async function meReply({ history, style, contact }) {
   const s = settings();
@@ -275,7 +276,8 @@ ${ME_FORMAT}`;
   try {
     const out = parseJson(raw);
     const reply = String(out.reply || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim().slice(0, 400);
-    return { safe: Boolean(out.safe) && Boolean(reply), reply };
+    const suggest = String(out.suggest || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim().slice(0, 400);
+    return { safe: Boolean(out.safe) && Boolean(reply), reply, suggest };
   } catch {
     lastAiError = `${new Date().toISOString()} me-reply was not JSON: ${raw.slice(0, 120)}`;
     return null;
