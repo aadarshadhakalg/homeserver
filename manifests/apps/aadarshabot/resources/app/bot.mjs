@@ -14,12 +14,13 @@ import makeWASocket, {
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { awayMessage, funnyReply, llmEnabled, memoryReply } from './brain.mjs';
+import { awayMessage, funnyReply, llmEnabled, memoryReply, meReply, refreshStyleProfile } from './brain.mjs';
 import { addDraft, closeDraft, getDraft, pendingDrafts } from './drafts.mjs';
 import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
 import { matchContact, memoryConfigured, projectContext, recentMessages, storeMessage } from './memory.mjs';
 import { logReply } from './replies.mjs';
 import { settings } from './settings.mjs';
+import { examplesFor, examplesText, noteLine, recordBotOutcome, recordOwnerReply, styleProfile } from './style.mjs';
 import { startWeb } from './web.mjs';
 
 const AUTH_DIR = process.env.AUTH_DIR || './auth';
@@ -64,7 +65,8 @@ function isMe(jid) {
   return areJidsSameUser(jid, sock.user.id) || (sock.user.lid && areJidsSameUser(jid, sock.user.lid));
 }
 
-async function reply(chatId, text, quoted) {
+// role: how the line counts in the style context: 'bot' (its own voice) or 'me' (written as Aadarsha).
+async function reply(chatId, text, quoted, role = 'bot') {
   if (!sock || state.status !== 'connected') return false;
   try {
     await sock.sendPresenceUpdate('composing', chatId);
@@ -76,6 +78,7 @@ async function reply(chatId, text, quoted) {
     const msg = await sock.sendMessage(chatId, { text }, quoted ? { quoted, messageId } : { messageId });
     remember(msg);
     await sock.sendPresenceUpdate('paused', chatId);
+    if (!isMe(chatId)) noteLine(chatId, role, '', text);
     return true;
   } catch (err) {
     console.error('send failed', chatId, err?.message || err);
@@ -130,14 +133,28 @@ function startAwayTimer(m, chatId, text) {
   const existing = keys.map((k) => away.get(k)).find(Boolean);
   if (existing && (existing.timer || Date.now() - existing.sentAt < settings().awayCooldownMin * 60_000)) return;
   const st = { keys, sentAt: 0, timer: null };
+  const s = settings();
+  const asMe = s.meReplies && llmEnabled();
   st.timer = setTimeout(async () => {
     st.timer = null;
+    // First choice: answer the way Aadarsha would, if it's something simple ("bhai", "k cha").
+    if (asMe && text) {
+      const me = await meReply({ history: (history.get(chatId) || []).slice(-8), style: styleFor(chatId, text) });
+      if (st.cancelled) return; // he answered while the model was thinking
+      if (me?.safe && (await reply(chatId, me.reply, undefined, 'me'))) {
+        st.sentAt = Date.now();
+        pushHistory(chatId, 'आदर्श', me.reply);
+        recordBotOutcome({ chatId, chatName: m.pushName, incoming: text, bot: me.reply, outcome: 'auto' });
+        return logged('me', m, text, me.reply);
+      }
+    }
+    if (!settings().dmAway) return; // nothing sent, so no cooldown either
     st.sentAt = Date.now();
     const out = (await awayMessage({ history: history.get(chatId) || [] })) || randomAwayLine();
     pushHistory(chatId, 'बोट', out);
     await reply(chatId, out);
     await logged('personal', m, text || '(voice/photo/sticker)', out);
-  }, settings().awayAfterSec * 1000);
+  }, (asMe ? s.meAfterSec : s.awayAfterSec) * 1000);
   for (const k of keys) away.set(k, st);
 }
 
@@ -189,11 +206,11 @@ async function runMemoryReply(m, chatId, contact, job) {
   for (let i = messages.length - 1; i >= 0 && !messages[i].fromMe; i--) unanswered.unshift(messages[i].text);
   const incoming = unanswered.join('\n') || textOf(m.message).text;
   const { projects, facts } = await projectContext(contact, incoming);
-  const out = await memoryReply({ contact, projects, facts, messages });
+  const out = await memoryReply({ contact, projects, facts, messages, style: styleFor(chatId, incoming) });
   if (job.cancelled) return; // Aadarsha answered while the model was thinking
   if (!out?.relevant) {
     done();
-    return settings().dmAway ? startAwayTimer(m, chatId, incoming) : undefined;
+    return personalReplyOn() ? startAwayTimer(m, chatId, incoming) : undefined;
   }
 
   // Auto-send only to contacts matched by phone number (a WhatsApp name can be faked), and
@@ -203,8 +220,9 @@ async function runMemoryReply(m, chatId, contact, job) {
       job.timer = null;
       done();
       if (job.cancelled) return;
-      if (await reply(chatId, out.reply)) {
+      if (await reply(chatId, out.reply, undefined, 'me')) {
         pushHistory(chatId, 'आदर्श', out.reply);
+        recordBotOutcome({ chatId, chatName: contact.name, incoming, bot: out.reply, outcome: 'auto' });
         await storeMessage(contact, { fromMe: true, name: 'Aadarsha (bot)', text: out.reply });
         await logged('memory', m, incoming, out.reply);
       }
@@ -231,8 +249,10 @@ export async function sendDraft(id, text) {
   if (!d || d.status !== 'pending') return `Draft #${id} is not waiting to be sent.`;
   const body = String(text ?? d.text).trim();
   if (!body) return 'Nothing to send.';
-  if (!(await reply(d.chatId, body))) return `Could not send #${id}: WhatsApp is ${state.status}.`;
+  if (!(await reply(d.chatId, body, undefined, 'me'))) return `Could not send #${id}: WhatsApp is ${state.status}.`;
   closeDraft(id, 'sent', body);
+  const edited = text != null && body !== String(d.text).trim();
+  recordBotOutcome({ chatId: d.chatId, chatName: d.contactName, incoming: d.incoming, bot: d.text, text: body, outcome: edited ? 'edited' : 'sent' });
   pushHistory(d.chatId, 'आदर्श', body);
   await storeMessage({ id: d.contactId }, { fromMe: true, name: 'Aadarsha', text: body });
   logReply({ kind: 'memory', chat: d.contactName, from: 'you', incoming: d.incoming, reply: body });
@@ -243,6 +263,7 @@ export function skipDraft(id) {
   const d = getDraft(id);
   if (!d || d.status !== 'pending') return `Draft #${id} is not waiting to be sent.`;
   closeDraft(id, 'skipped');
+  recordBotOutcome({ chatId: d.chatId, chatName: d.contactName, incoming: d.incoming, bot: d.text, outcome: 'skipped' });
   return `🗑️ Skipped #${id}.`;
 }
 
@@ -265,6 +286,32 @@ async function draftCommand(text) {
   return null;
 }
 
+// ---------------------------------------------------------------- learning his style
+const personalReplyOn = () => settings().dmAway || (settings().meReplies && llmEnabled());
+
+// His closest real replies plus the style summary, for prompts that write as him.
+function styleFor(chatId, incoming) {
+  const examples = examplesText(examplesFor(chatId, incoming, 8));
+  const profile = styleProfile().text;
+  return examples || profile ? { examples, profile } : null;
+}
+
+const MEDIA = { imageMessage: 'photo', audioMessage: 'voice message', stickerMessage: 'sticker', videoMessage: 'video', documentMessage: 'file', locationMessage: 'location', contactMessage: 'contact' };
+const lastSender = new Map(); // personal chat -> the other person's WhatsApp name
+
+// What they said goes into the context; what Aadarsha typed is stored with it as an example.
+async function learn(m, chatId, isGroup, text) {
+  if (m.key.fromMe) {
+    if (!text.trim() || text.trim().startsWith('!')) return; // voice notes and commands aren't style examples
+    const chatName = isGroup ? await chatLabel(m.key) : lastSender.get(chatId) || '';
+    return recordOwnerReply({ chatId, group: isGroup, chatName, text });
+  }
+  if (!isGroup && m.pushName) lastSender.set(chatId, m.pushName);
+  const kind = Object.keys(normalizeMessageContent(m.message) || {}).find((k) => MEDIA[k]);
+  const line = text.trim() || (kind ? `(${MEDIA[kind]})` : '');
+  if (line) noteLine(chatId, 'them', m.pushName, line);
+}
+
 // Reactions, deletes and key exchanges are not "someone wrote to me".
 const IGNORED = new Set(['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'messageContextInfo', 'pollUpdateMessage', 'keepInChatMessage']);
 const isRealMessage = (message) => Object.keys(normalizeMessageContent(message) || {}).some((k) => !IGNORED.has(k));
@@ -282,6 +329,7 @@ async function onMessage(m, live) {
   const { text, ctx } = textOf(m.message);
   const name = (m.key.fromMe ? 'आदर्श' : m.pushName) || 'साथी';
   if (text.trim()) pushHistory(chatId, name, text);
+  if (!isMe(chatId) && settings().styleLearning) await learn(m, chatId, isGroup, text);
 
   // Draft commands, only in Aadarsha's own "Message yourself" chat.
   if (m.key.fromMe && isMe(chatId) && text.trim().startsWith('!')) {
@@ -313,7 +361,7 @@ async function onMessage(m, live) {
   // away line, unless Aadarsha replies first.
   if (!isGroup) {
     if (contact && text.trim() && llmEnabled()) return scheduleMemoryReply(m, chatId, contact);
-    return settings().dmAway ? startAwayTimer(m, chatId, text) : undefined;
+    return personalReplyOn() ? startAwayTimer(m, chatId, text) : undefined;
   }
 
   // 3. Groups: answer only when called.
@@ -408,6 +456,10 @@ const server = startWeb({
   onDraft: (id, action, text) => (action === 'skip' ? skipDraft(id) : sendDraft(id, text)),
 });
 console.log(`gemini ${llmEnabled() ? 'on' : 'off'}, memory ${memoryConfigured() ? 'on' : 'off'}`);
+// Once an hour: rebuild the style summary if a day has passed and he has written 30+ new replies.
+setInterval(() => {
+  if (settings().styleLearning && llmEnabled()) refreshStyleProfile().catch((e) => console.error('style profile failed', e?.message || e));
+}, 3600_000).unref();
 start().catch((err) => {
   console.error('startup failed', err);
   process.exit(1);

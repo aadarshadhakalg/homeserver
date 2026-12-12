@@ -6,12 +6,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { lastAiError, llmEnabled, testReply, usage } from './brain.mjs';
+import { lastAiError, llmEnabled, refreshStyleProfile, testReply, usage } from './brain.mjs';
 import { recentDrafts } from './drafts.mjs';
 import {
   deleteContact, deleteProject, listContacts, listProjects, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
 } from './memory.mjs';
 import { recentReplies } from './replies.mjs';
+import { exportPath, styleProfile, styleStats } from './style.mjs';
 import {
   FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, setSwitch, settings, updateFromForm,
 } from './settings.mjs';
@@ -173,12 +174,25 @@ const FLASH = {
   contactdel: ['ok', 'Contact and their stored messages deleted.'],
   project: ['ok', 'Project saved.'],
   projectdel: ['ok', 'Project deleted.'],
+  style: ['ok', 'Style summary rebuilt from your latest replies.'],
+  stylefail: ['err', 'Could not rebuild the summary: it needs 10+ of your replies and a working Gemini key.'],
 };
+
+function styleCard() {
+  const st = styleStats();
+  const p = styleProfile();
+  const by = st.bySource;
+  const mb = (st.bytes / 1048576).toFixed(1);
+  return `<p>${st.replies} of your replies learned${by['draft-edited'] ? ` (${by['draft-edited']} draft edits)` : ''} · ${by['bot-auto'] || 0} sent as you · ${by['draft-skipped'] || 0} drafts skipped · ${mb} MB${st.full ? ' · <span class="pill off">full, no longer collecting</span>' : ''}</p>
+<p class="muted">Every message you type (personal chats and groups) is kept with the few lines before it. Your own model can be trained on this later; until then it's used as examples in the prompts, with your notes in "Sound like me" below.</p>
+${p.text ? `<p><b>Learned summary</b> <span class="muted">(${esc(when(p.at))}, from ${p.basedOn} replies)</span></p><pre>${esc(p.text)}</pre>` : '<p class="muted">No learned summary yet; it is built once 20+ replies are collected.</p>'}
+<div class="row"><form method="post" action="/style-rebuild"><button class="ghost">Rebuild summary now</button></form><a href="/style-export">Download the dataset (JSONL)</a></div>`;
+}
 
 let lastTest = null;
 let lastDraftResult = null;
 
-const KIND = { personal: 'personal chat', group: 'group', command: 'command', memory: 'from memory' };
+const KIND = { personal: 'personal chat', group: 'group', command: 'command', memory: 'from memory', me: 'as you' };
 const when = (ms) => new Date(ms).toLocaleString('en-GB', { timeZone: 'Asia/Kathmandu', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function repliesCard() {
@@ -277,6 +291,7 @@ ${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` 
 <section class="card"><h2>Drafts from memory</h2>${draftsCard()}</section>
 <section class="card"><h2>Auto replies</h2>${repliesCard()}</section>
 <section class="card"><h2>Contacts &amp; projects</h2>${await contactsCard()}</section>
+<section class="card"><h2>Your style</h2>${styleCard()}</section>
 <section class="card"><h2>AI</h2>
 <p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
 ${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
@@ -299,7 +314,23 @@ ${groups.map((g) => `<section class="card"><h2>${esc(g)}</h2>${FIELDS.filter((f)
 // ---------------------------------------------------------------- JSON API for the phone app
 // Bearer-token only, never cookies, so a browser on another site can't drive it: it can't set
 // Authorization or a JSON content type without a CORS preflight, and no CORS headers are sent.
-const SWITCHES = ['dmAway', 'groupReplies', 'memoryReplies'];
+const SWITCHES = ['dmAway', 'groupReplies', 'memoryReplies', 'meReplies', 'styleLearning'];
+
+// The style dataset as a download (dashboard cookie or app token), for training on the Mac.
+function sendExport(res) {
+  const file = exportPath();
+  if (!fs.existsSync(file)) {
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    return res.end('No replies collected yet.');
+  }
+  res.writeHead(200, {
+    'content-type': 'application/x-ndjson; charset=utf-8',
+    'content-disposition': `attachment; filename="aadarsha-style-${new Date().toISOString().slice(0, 10)}.jsonl"`,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  fs.createReadStream(file).pipe(res);
+}
 
 async function handleApi(req, res, url, { state, onDraft }) {
   const json = (code, body) => {
@@ -363,6 +394,12 @@ async function handleApi(req, res, url, { state, onDraft }) {
     if (route === 'POST /api/facts') {
       const out = await saveFact(await body());
       return out.error ? json(out.retry ? 503 : 400, out) : json(200, out);
+    }
+    if (route === 'GET /api/style') return json(200, { ...styleStats(), profile: styleProfile() });
+    if (route === 'GET /api/style/export') return sendExport(res);
+    if (route === 'POST /api/style/rebuild') {
+      const p = await refreshStyleProfile(true).catch(() => null);
+      return p ? json(200, { profile: p }) : json(503, { error: 'Needs 10+ of your replies and a working Gemini key.' });
     }
     if (route === 'POST /api/switch') {
       const b = await body();
@@ -428,6 +465,7 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
 
       if (req.method === 'GET' && url.pathname === '/') return send(200, await dashboard(await withQr(), url.searchParams.get('m')));
       if (req.method === 'GET' && url.pathname === '/status') return send(200, statusCard(await withQr()));
+      if (req.method === 'GET' && url.pathname === '/style-export') return sendExport(res);
       if (req.method !== 'POST') return send(404, 'not found');
 
       const form = await readBody(req);
@@ -473,6 +511,8 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
         case '/project-delete':
           await deleteProject(form.get('name') || '');
           return redirect('/?m=projectdel');
+        case '/style-rebuild':
+          return redirect((await refreshStyleProfile(true).catch(() => null)) ? '/?m=style' : '/?m=stylefail');
         case '/draft': {
           const out = await onDraft(Number(form.get('id')), form.get('action'), (form.get('text') || '').replace(/\r\n/g, '\n'));
           lastDraftResult = out;

@@ -19,6 +19,7 @@ configMapGenerator:
       - app/drafts.mjs
       - app/games.mjs
       - app/memory.mjs
+      - app/style.mjs
       - app/replies.mjs
       - app/settings.mjs
       - app/web.mjs
