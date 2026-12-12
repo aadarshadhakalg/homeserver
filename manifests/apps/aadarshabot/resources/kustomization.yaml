@@ -11,4 +11,4 @@ resources:
 # and commits the new tag below, so Argo rolls the pod. Pinned by commit sha, never latest.
 images:
   - name: harbor.aadarshadhakal.com.np/pai/bot
-    newTag: sha-724401ad1beb138cda05f6138be48e98ac4ca4a1
+    newTag: sha-db22a663005e957fc128c704cadbdf9d4a33960e
