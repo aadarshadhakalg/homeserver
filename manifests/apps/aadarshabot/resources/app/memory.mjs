@@ -93,7 +93,8 @@ async function load() {
        OPTIONAL MATCH (c)-[:IN_GROUP]->(g:ContactGroup)
        RETURN c.id AS id, c.phone AS phone, c.phones AS phones, c.name AS name, c.mode AS mode, c.notes AS notes,
               coalesce(c.locationOk, false) AS locationOk, projects, collect(DISTINCT g.name) AS groups,
-              c.relation AS relation, c.address AS address, c.register AS register, c.gender AS gender, c.tone AS tone, c.tags AS tags
+              c.relation AS relation, c.address AS address, c.register AS register, c.gender AS gender, c.tone AS tone, c.tags AS tags,
+              coalesce(c.ring, false) AS ring
        ORDER BY c.name`,
     ),
     bot(
@@ -102,7 +103,7 @@ async function load() {
        OPTIONAL MATCH (c:Contact)-[:IN_GROUP]->(g)
        RETURN g.name AS name, g.notes AS notes, coalesce(g.locationOk, false) AS locationOk, projects, collect(DISTINCT c.id) AS members,
               coalesce(g.phones, []) AS phones, coalesce(g.phoneNames, []) AS phoneNames,
-              g.relation AS relation, g.register AS register, g.tone AS tone
+              g.relation AS relation, g.register AS register, g.tone AS tone, coalesce(g.ring, false) AS ring
        ORDER BY g.name`,
     ),
   ]);
@@ -160,9 +161,10 @@ function profileParams(p) {
     relation: text(p.relation, 60), address: text(p.address, 40), register: choice(p.register, REGISTERS),
     gender: choice(p.gender, GENDERS), tone: text(p.tone, 120),
     tags: p.tags === undefined || p.tags === null ? null : list(p.tags).map((t) => t.slice(0, 30)).slice(0, 12),
+    ring: flag(p.ring), // decisions from them ring the phone full screen
   };
 }
-const PROFILE_SET = ['relation', 'address', 'register', 'gender', 'tone', 'tags']
+const PROFILE_SET = ['relation', 'address', 'register', 'gender', 'tone', 'tags', 'ring']
   .map((k) => `c.${k} = CASE WHEN $${k} IS NULL THEN c.${k} ELSE $${k} END`).join(', ');
 
 /** Only the profile fields that are given change; the rest stay. */
@@ -247,7 +249,7 @@ function groupNumbers(x) {
 // A group shares its projects, notes and location permission with every member, on top of
 // their own. members, when given, are contact ids and replace the member list. numbers, when
 // given, replaces the group's own numbers: people in the group who aren't saved as contacts.
-export async function saveGroup({ name, notes, projects, locationOk, members, rename, numbers, relation, register, tone }) {
+export async function saveGroup({ name, notes, projects, locationOk, members, rename, numbers, relation, register, tone, ring }) {
   name = String(name || '').trim().slice(0, 60);
   if (!name) return 'Group name is required.';
   const from = String(rename || '').trim() || name;
@@ -262,6 +264,7 @@ export async function saveGroup({ name, notes, projects, locationOk, members, re
          g.relation = CASE WHEN $relation IS NULL THEN g.relation ELSE $relation END,
          g.register = CASE WHEN $register IS NULL THEN g.register ELSE $register END,
          g.tone = CASE WHEN $tone IS NULL THEN g.tone ELSE $tone END,
+         g.ring = CASE WHEN $ring IS NULL THEN coalesce(g.ring, false) ELSE $ring END,
          g.phoneNames = CASE WHEN $phoneNames IS NULL THEN coalesce(g.phoneNames, []) ELSE $phoneNames END,
          g.locationOk = CASE WHEN $locationOk IS NULL THEN coalesce(g.locationOk, false) ELSE $locationOk END
      WITH g OPTIONAL MATCH (g)-[old:WORKS_ON]->(:Project) DELETE old
@@ -270,7 +273,7 @@ export async function saveGroup({ name, notes, projects, locationOk, members, re
     {
       from, name, notes: String(notes || '').slice(0, 4000), projects: list(projects), locationOk: flag(locationOk),
       phones: nums ? nums.map((n) => n.phone) : null, phoneNames: nums ? nums.map((n) => n.name) : null,
-      relation: text(relation, 60), register: choice(register, REGISTERS), tone: text(tone, 120),
+      relation: text(relation, 60), register: choice(register, REGISTERS), tone: text(tone, 120), ring: flag(ring),
     },
   );
   if (ok && members !== undefined && members !== null) {
@@ -312,6 +315,7 @@ export async function matchContact(phones, pushName) {
       relation: c.relation || gs.find((g) => g.relation)?.relation || '',
       register: c.register || gs.find((g) => g.register)?.register || '',
       tone: c.tone || gs.find((g) => g.tone)?.tone || '',
+      ring: Boolean(c.ring || gs.some((g) => g.ring)),
     };
   };
   const byPhone = contacts.find((c) => c.phones.length && phones.some((p) => c.phones.some((q) => samePhone(p, q))));
@@ -324,7 +328,7 @@ export async function matchContact(phones, pushName) {
     return {
       ...withGroups({
         id: `g:${n.phone}`, phone: n.phone, phones: [n.phone], name: n.name, mode: 'draft', notes: '', projects: [],
-        locationOk: false, groups: inGroups.map((g) => g.name), relation: '', address: '', register: '', gender: '', tone: '', tags: [],
+        locationOk: false, groups: inGroups.map((g) => g.name), relation: '', address: '', register: '', gender: '', tone: '', tags: [], ring: false,
       }),
       byName: false,
       groupOnly: true,

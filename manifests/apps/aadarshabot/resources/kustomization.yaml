@@ -24,6 +24,7 @@ configMapGenerator:
       - app/games.mjs
       - app/location.mjs
       - app/providers.mjs
+      - app/push.mjs
       - app/memory.mjs
       - app/style.mjs
       - app/replies.mjs

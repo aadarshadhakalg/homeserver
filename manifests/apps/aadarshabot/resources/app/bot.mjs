@@ -16,6 +16,7 @@ import makeWASocket, {
 import pino from 'pino';
 import { awayMessage, funnyReply, llmEnabled, memoryReply, meReply, refreshStyleProfile } from './brain.mjs';
 import { addDraft, closeDraft, getDraft, pendingDrafts } from './drafts.mjs';
+import { push } from './push.mjs';
 import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
 import { matchContact, memoryConfigured, projectContext, recentMessages, storeMessage } from './memory.mjs';
 import { logReply } from './replies.mjs';
@@ -172,7 +173,15 @@ function startAwayTimer(m, chatId, text) {
       // him as a draft with a suggested answer instead of staying silent.
       if (me && !me.safe && contact && !contact.byName) {
         const label = contactLabel(contact);
-        const id = addDraft({ chatId, contactId: contact.id, contactName: label, projects: '', incoming: text.slice(0, 600), text: me.suggest || '' });
+        const options = [...new Set([me.suggest, ...(me.options || [])].filter(Boolean))].slice(0, 4);
+        const context = (history.get(chatId) || []).slice(-8).map((h) => ({ me: h.name === 'आदर्श' || h.name === 'बोट', text: String(h.text).slice(0, 300) }));
+        const id = addDraft({
+          chatId, contactId: contact.id, contactName: label, projects: '', incoming: text.slice(0, 600), text: me.suggest || '',
+          decision: true, options, context, who: contact.name || label, relation: contact.relation || '', ring: Boolean(contact.ring),
+        });
+        // Ring the phone app (full screen for Family and people marked "ring me").
+        push({ type: 'decision', id, who: contact.name || label, relation: contact.relation || '', text: text.slice(0, 300), ring: contact.ring ? '1' : '0' })
+          .catch(() => {});
         await reply(
           selfChat(),
           `💬 *${label}* needs you${contact.relation ? ` (${contact.relation})` : ''}:\n${text.slice(0, 600)}\n\n` +

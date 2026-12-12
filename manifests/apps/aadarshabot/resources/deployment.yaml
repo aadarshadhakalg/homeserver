@@ -49,6 +49,7 @@ spec:
           env:
             - { name: TZ, value: Asia/Kathmandu }
             - { name: AUTH_DIR, value: /data/auth }
+            - { name: FCM_SERVICE_ACCOUNT_FILE, value: /secrets/fcm/service-account.json }
             - { name: PORT, value: "3000" }
             - { name: PUBLIC_HOST, value: bot.aadarshadhakal.com.np }
             # Dashboard edits live here and override the defaults below; the env values only seed it.
@@ -86,7 +87,12 @@ spec:
             - { name: app, mountPath: /app }
             - { name: session, mountPath: /data }
             - { name: tmp, mountPath: /tmp }
+            # Firebase service account for pushing decision alerts to the phone app (created by
+            # hand: kubectl -n aadarshabot create secret generic aadarshabot-fcm --from-file=service-account.json=...).
+            - { name: fcm, mountPath: /secrets/fcm, readOnly: true }
       volumes:
+        - name: fcm
+          secret: { secretName: aadarshabot-fcm, optional: true }
         - name: code
           configMap: { name: aadarshabot-code }
         - name: app

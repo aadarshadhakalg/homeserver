@@ -8,7 +8,8 @@ import path from 'node:path';
 import QRCode from 'qrcode';
 import { keyState, keyStatus, lastAiError, lastAiModel, llmEnabled, refreshStyleProfile, suggestProfile, testReply, usage, wakeKey } from './brain.mjs';
 import { PROVIDERS, listModels, pickModel } from './providers.mjs';
-import { recentDrafts } from './drafts.mjs';
+import { push, pushStatus, registerDevice } from './push.mjs';
+import { getDraft, recentDrafts } from './drafts.mjs';
 import {
   deleteContact, deleteGroup, deleteProject, recentMessages, saveContactProfile, listContacts, listGroups, listProjects, saveGroup, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
 } from './memory.mjs';
@@ -221,6 +222,7 @@ const FLASH = {
   contact: ['ok', 'Contact saved.'],
   contactdel: ['ok', 'Contact and their stored messages deleted.'],
   group: ['ok', 'Group saved.'],
+  pushed: ['ok', 'Test alert sent to your phone.'],
   suggested: ['ok', 'Profile guessed from the chat. Check it under the contact and apply it if it is right.'],
   groupdel: ['ok', 'Group deleted. Its members are still contacts.'],
   project: ['ok', 'Project saved.'],
@@ -368,7 +370,7 @@ ${sg.why ? `<br><span class="muted">${esc(sg.why)}</span>` : ''}
 ${['relation', 'address', 'register', 'gender', 'tone'].map((k) => `<input type="hidden" name="${k}" value="${esc(sg[k] || c[k] || '')}">`).join('')}
 <div class="row" style="margin-top:.5rem"><button class="sm">Apply</button></div></form>`;
   })()}
-<div class="row"><button type="button" class="ghost sm" data-edit-contact="${esc(JSON.stringify({ phone: c.phone, phones: c.phones.slice(1).join(', '), name: c.name, projects: c.projects.join(', '), mode: c.mode, notes: c.notes, locationOk: c.locationOk, groups: c.groups.join(', '), relation: c.relation, address: c.address, register: c.register, gender: c.gender, tone: c.tone, tags: c.tags.join(', ') }))}">Edit</button>
+<div class="row"><button type="button" class="ghost sm" data-edit-contact="${esc(JSON.stringify({ phone: c.phone, phones: c.phones.slice(1).join(', '), name: c.name, projects: c.projects.join(', '), mode: c.mode, notes: c.notes, locationOk: c.locationOk, groups: c.groups.join(', '), relation: c.relation, address: c.address, register: c.register, gender: c.gender, tone: c.tone, tags: c.tags.join(', '), ring: c.ring }))}">Edit</button>
 <form method="post" action="/contact-suggest" style="margin:0"><input type="hidden" name="id" value="${esc(c.id)}"><button class="ghost sm">Learn from chat</button></form>
 <form method="post" action="/contact-delete" style="margin:0"><input type="hidden" name="id" value="${esc(c.id)}"><button class="danger sm">Delete contact and messages</button></form></div></div></div>`).join('');
   const groupRows = pp.groups.map((g) => {
@@ -377,7 +379,7 @@ ${['relation', 'address', 'register', 'gender', 'tone'].map((k) => `<input type=
 <div><b>${esc(g.name)}</b> <span class="muted">· ${members.length + g.numbers.length} ${members.length + g.numbers.length === 1 ? 'person' : 'people'}</span></div>
 <div class="meta">${g.locationOk ? '<span class="pill on">📍 sees location</span> · ' : ''}${esc([...members.map((c) => c.name || `+${c.phone}`), ...g.numbers.map((n) => n.name || `+${n.phone}`)].join(', ') || 'No members yet')}</div>
 ${g.projects.length || g.notes ? `<p class="in">${esc(g.projects.join(', '))}${g.projects.length && g.notes ? ' · ' : ''}${esc(g.notes)}</p>` : ''}
-<div class="row"><button type="button" class="ghost sm" data-edit-group="${esc(JSON.stringify({ name: g.name, projects: g.projects.join(', '), notes: g.notes, locationOk: g.locationOk, members: g.members, relation: g.relation, register: g.register, tone: g.tone, numbers: g.numbers.map((n) => (n.name ? `${n.name}, ${n.phone}` : n.phone)).join('\n') }))}">Edit</button>
+<div class="row"><button type="button" class="ghost sm" data-edit-group="${esc(JSON.stringify({ name: g.name, projects: g.projects.join(', '), notes: g.notes, locationOk: g.locationOk, members: g.members, relation: g.relation, register: g.register, tone: g.tone, ring: g.ring, numbers: g.numbers.map((n) => (n.name ? `${n.name}, ${n.phone}` : n.phone)).join('\n') }))}">Edit</button>
 <form method="post" action="/group-delete" style="margin:0"><input type="hidden" name="name" value="${esc(g.name)}"><button class="danger sm">Delete group</button></form></div></div></div>`;
   }).join('');
   const projectRows = pp.projects.map((p) => `<div class="reply">
@@ -405,6 +407,7 @@ ${card('Add or update a contact', `<form method="post" action="/contact">
 <label for="c_groups">Groups (comma separated)</label><input id="c_groups" name="groups" type="text" list="groupnames" placeholder="Family">
 <datalist id="groupnames">${pp.groups.map((g) => `<option value="${esc(g.name)}">`).join('')}</datalist>
 <p class="help">A new name creates the group. Members get the group's projects, notes and location permission too.</p>
+<div class="check"><input type="checkbox" id="c_ring" name="ring"><label for="c_ring">Ring me for their decisions<span class="help" style="display:block">When they ask something only you can decide, the phone app rings full screen with reply options.</span></label></div>
 <div class="check"><input type="checkbox" id="c_loc" name="locationOk"><label for="c_loc">Can see my location<span class="help" style="display:block">The bot tells them the place when they ask where you are.</span></label></div>
 <label for="c_notes">Notes about this contact (the AI sees these)</label><textarea id="c_notes" name="notes" style="min-height:5rem" placeholder="Client contact at ... Prefers Roman Nepali."></textarea>
 <div class="row"><button>Save contact</button></div></form>`)}
@@ -419,6 +422,7 @@ ${card('Add or update a group', `<form method="post" action="/group">
 <div><label for="g_tone">Tone</label><input id="g_tone" name="tone" type="text" placeholder="casual, warm"></div></div>
 <p class="help">A person's own settings win; the group fills in what they don't have.</p>
 <label for="g_projects">Projects for everyone in it (comma separated)</label><input id="g_projects" name="projects" type="text" placeholder="">
+<div class="check"><input type="checkbox" id="g_ring" name="ring"><label for="g_ring">Ring me for their decisions</label></div>
 <div class="check"><input type="checkbox" id="g_loc" name="locationOk"><label for="g_loc">Everyone in it can see my location</label></div>
 <label for="g_notes">Notes the AI sees for everyone in it</label><textarea id="g_notes" name="notes" style="min-height:5rem" placeholder="My family. Reply casually in Nepali."></textarea>
 <div class="row"><button>Save group</button></div></form>`)}
@@ -557,6 +561,14 @@ ${card('Usage', `<table>
 <tr><td>Last answered by</td><td class="n">${esc(lastAiModel || '—')}</td></tr></table>
 ${lastAiError ? `<p class="muted" style="margin-top:.8rem">Last error: ${esc(lastAiError)}</p>` : ''}
 <p class="muted" style="margin-top:.8rem">Hourly limit, timeout and thinking level (Gemini only) are in <a href="#settings">Settings › AI</a>.</p>`)}
+${card('Phone alerts', (() => {
+    const ps = pushStatus();
+    return `<table><tr><td>Push</td><td class="n">${ps.configured ? '<span class="pill on">set up</span>' : '<span class="pill off">no Firebase key yet</span>'}</td></tr>
+<tr><td>Phones registered</td><td class="n">${ps.devices}</td></tr></table>
+${ps.lastError ? `<p class="muted" style="margin-top:.6rem">Last error: ${esc(ps.lastError)}</p>` : ''}
+<p class="muted" style="margin-top:.6rem">When someone you saved asks something only you can decide, the app alerts you with reply options. Family and people marked "ring me" ring full screen.</p>
+<form method="post" action="/push-test" class="row"><button class="ghost sm" name="ring" value="1">Test full-screen ring</button><button class="ghost sm" name="ring" value="0">Test quiet alert</button></form>`;
+  })())}
 ${card('Try a reply', `<form method="post" action="/test" class="row" style="margin-top:0"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}"><button class="ghost">Test</button></form>
 ${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms${lastTest.model ? ` · ${esc(lastTest.model)}` : ''}</p>` : '<p class="muted">Sends a sample message through the away-reply prompt, using the first working key.</p>'}`)}</div>`;
 
@@ -608,9 +620,9 @@ addEventListener('hashchange',show);show();
 document.addEventListener('submit',e=>{const f=e.target;if(location.hash&&f.action&&!f.action.includes('/logout'))f.action=f.action.split('#')[0]+location.hash;});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-edit-contact],[data-edit-group]');if(!b)return;
 if(b.dataset.editContact){const c=JSON.parse(b.dataset.editContact);for(const k of['phone','phones','name','projects','notes','groups','relation','address','register','gender','tone','tags'])document.getElementById('c_'+k).value=c[k]||'';
-document.getElementById('c_mode').value=c.mode;document.getElementById('c_loc').checked=!!c.locationOk;document.getElementById('c_phone').scrollIntoView({block:'center'});}
+document.getElementById('c_mode').value=c.mode;document.getElementById('c_loc').checked=!!c.locationOk;document.getElementById('c_ring').checked=!!c.ring;document.getElementById('c_phone').scrollIntoView({block:'center'});}
 else{const g=JSON.parse(b.dataset.editGroup);document.getElementById('g_name').value=g.name;document.getElementById('g_projects').value=g.projects;document.getElementById('g_notes').value=g.notes;
-document.getElementById('g_loc').checked=!!g.locationOk;document.getElementById('g_numbers').value=g.numbers||'';for(const k of['relation','register','tone'])document.getElementById('g_'+k).value=g[k]||'';document.querySelectorAll('input[name=members]').forEach(i=>i.checked=g.members.includes(i.value));document.getElementById('g_name').scrollIntoView({block:'center'});}});
+document.getElementById('g_loc').checked=!!g.locationOk;document.getElementById('g_numbers').value=g.numbers||'';for(const k of['relation','register','tone'])document.getElementById('g_'+k).value=g[k]||'';document.getElementById('g_ring').checked=!!g.ring;document.querySelectorAll('input[name=members]').forEach(i=>i.checked=g.members.includes(i.value));document.getElementById('g_name').scrollIntoView({block:'center'});}});
 const tip=document.getElementById('tip'),chart=document.getElementById('chart');
 if(chart)chart.querySelectorAll('g[data-tip]').forEach(g=>{g.addEventListener('mouseenter',()=>{const[d,n,s]=g.dataset.tip.split('|');
 tip.innerHTML='';const b=document.createElement('b');b.textContent=n;tip.append(b,d+(s?' · '+s:''));
@@ -740,6 +752,21 @@ async function handleApi(req, res, url, { state, onDraft }) {
       if (!SWITCHES.includes(b.key) || !setSwitch(b.key, b.value)) return json(400, { error: 'Unknown switch.' });
       return json(200, { ok: true });
     }
+    if (route === 'POST /api/push/register') {
+      const b = await body();
+      const err = registerDevice(b.token, b.name);
+      return err ? json(400, { error: err }) : json(200, { ok: true });
+    }
+    if (route === 'POST /api/push/test') {
+      const ring = (await body()).ring ? '1' : '0';
+      const sent = await push({ type: 'test', id: '0', who: 'Test', relation: '', text: 'This is how a decision alert looks.', ring });
+      return sent ? json(200, { ok: true, sent }) : json(503, { error: pushStatus().configured ? `No phone got it. ${pushStatus().lastError || ''}` : 'Push is not set up on the bot yet.' });
+    }
+    const one = /^\/api\/drafts\/(\d+)$/.exec(url.pathname);
+    if (one && req.method === 'GET') {
+      const d = getDraft(Number(one[1]));
+      return d ? json(200, d) : json(404, { error: 'No such draft.' });
+    }
     const draft = /^\/api\/drafts\/(\d+)\/(send|skip)$/.exec(url.pathname);
     if (draft && req.method === 'POST') {
       const b = await body();
@@ -832,12 +859,16 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
           await onUnlink();
           return redirect('/?m=unlinked');
         case '/contact': {
-          const err = await saveContact({ ...Object.fromEntries(['phone', 'phones', 'name', 'projects', 'mode', 'notes', 'groups', 'relation', 'address', 'register', 'gender', 'tone', 'tags'].map((k) => [k, form.get(k) || ''])), locationOk: form.get('locationOk') === 'on' });
+          const err = await saveContact({ ...Object.fromEntries(['phone', 'phones', 'name', 'projects', 'mode', 'notes', 'groups', 'relation', 'address', 'register', 'gender', 'tone', 'tags'].map((k) => [k, form.get(k) || ''])), locationOk: form.get('locationOk') === 'on', ring: form.get('ring') === 'on' });
           return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=contact');
         }
         case '/group': {
-          const err = await saveGroup({ name: form.get('name'), projects: form.get('projects'), notes: form.get('notes'), locationOk: form.get('locationOk') === 'on', members: form.getAll('members'), numbers: form.get('numbers') || '', relation: form.get('relation') || '', register: form.get('register') || '', tone: form.get('tone') || '' });
+          const err = await saveGroup({ name: form.get('name'), projects: form.get('projects'), notes: form.get('notes'), locationOk: form.get('locationOk') === 'on', members: form.getAll('members'), numbers: form.get('numbers') || '', relation: form.get('relation') || '', register: form.get('register') || '', tone: form.get('tone') || '', ring: form.get('ring') === 'on' });
           return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=group');
+        }
+        case '/push-test': {
+          const sent = await push({ type: 'test', id: '0', who: 'Test', relation: '', text: 'This is how a decision alert looks.', ring: form.get('ring') === '1' ? '1' : '0' });
+          return sent ? redirect('/?m=pushed') : send(400, await dashboard(await withQr(), null, [pushStatus().configured ? `No phone got the test. ${pushStatus().lastError || 'Open the AI app once so it registers.'}` : 'Push is not set up yet: the Firebase key Secret is missing.']));
         }
         case '/ai-key-add': {
           const provider = form.get('provider');
