@@ -20,6 +20,7 @@ import { handleGame, randomAwayLine, randomMentionLine } from './games.mjs';
 import { matchContact, memoryConfigured, projectContext, recentMessages, storeMessage } from './memory.mjs';
 import { logReply } from './replies.mjs';
 import { settings } from './settings.mjs';
+import { asksWhere, currentLocation, whereReply } from './location.mjs';
 import { examplesFor, examplesText, noteLine, recordBotOutcome, recordOwnerReply, styleProfile } from './style.mjs';
 import { startWeb } from './web.mjs';
 
@@ -118,7 +119,7 @@ const chatKeys = (key) => [...new Set([key.remoteJid, key.remoteJidAlt].filter(B
 
 function ownerReplied(key) {
   for (const k of chatKeys(key)) {
-    for (const map of [away, memoryJobs]) {
+    for (const map of [away, memoryJobs, whereJobs]) {
       const st = map.get(k);
       if (!st) continue;
       clearTimeout(st.timer);
@@ -286,6 +287,37 @@ async function draftCommand(text) {
   return null;
 }
 
+// ---------------------------------------------------------------- "kaha xau?"
+// A contact Aadarsha allowed (matched by phone number, never by name) asks where he is: after a
+// short wait, unless he answers first, the bot replies with the place his phone last reported.
+const whereJobs = new Map(); // chat key -> { keys, timer, cancelled }
+
+async function maybeWhere(m, chatId, text) {
+  const s = settings();
+  if (!s.locationReplies || !memoryConfigured() || !asksWhere(text)) return false;
+  const loc = currentLocation(s.locationMaxAgeMin);
+  if (!loc) return false;
+  const c = await matchContact(phonesOf(m.key), '');
+  if (!c?.locationOk || c.byName) return false;
+  const keys = chatKeys(m.key);
+  if (keys.some((k) => whereJobs.has(k))) return true; // already answering this chat
+  const job = { keys, timer: null, cancelled: false };
+  job.timer = setTimeout(async () => {
+    for (const k of keys) whereJobs.delete(k);
+    if (job.cancelled) return;
+    const fresh = currentLocation(settings().locationMaxAgeMin);
+    if (!fresh) return;
+    const out = whereReply(text, fresh);
+    if (await reply(chatId, out, undefined, 'me')) {
+      pushHistory(chatId, 'आदर्श', out);
+      recordBotOutcome({ chatId, chatName: c.name, incoming: text, bot: out, outcome: 'auto' });
+      await logged('me', m, text, out);
+    }
+  }, s.locationAfterSec * 1000);
+  for (const k of keys) whereJobs.set(k, job);
+  return true;
+}
+
 // ---------------------------------------------------------------- learning his style
 const personalReplyOn = () => settings().dmAway || (settings().meReplies && llmEnabled());
 
@@ -360,6 +392,7 @@ async function onMessage(m, live) {
   // back to the away line when the message isn't about their projects); everyone else gets the
   // away line, unless Aadarsha replies first.
   if (!isGroup) {
+    if (text.trim() && (await maybeWhere(m, chatId, text))) return;
     if (contact && text.trim() && llmEnabled()) return scheduleMemoryReply(m, chatId, contact);
     return personalReplyOn() ? startAwayTimer(m, chatId, text) : undefined;
   }

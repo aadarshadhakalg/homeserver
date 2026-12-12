@@ -18,6 +18,7 @@ configMapGenerator:
       - app/brain.mjs
       - app/drafts.mjs
       - app/games.mjs
+      - app/location.mjs
       - app/memory.mjs
       - app/style.mjs
       - app/replies.mjs

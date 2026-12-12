@@ -13,6 +13,7 @@ import {
 } from './memory.mjs';
 import { recentReplies } from './replies.mjs';
 import { exportPath, styleProfile, styleStats } from './style.mjs';
+import { clearLocation, lastLocation, setLocation } from './location.mjs';
 import {
   FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, setSwitch, settings, updateFromForm,
 } from './settings.mjs';
@@ -220,7 +221,7 @@ async function contactsCard() {
   const [contacts, projects, counts] = await Promise.all([listContacts(), listProjects(), messageCounts()]);
   const status = memoryStatus.ok ? '<span class="pill on">FalkorDB connected</span>' : `<span class="pill off">FalkorDB unreachable</span> <span class="muted">${esc(memoryStatus.error || '')}</span>`;
   const contactRows = contacts.map((c) => `<div class="reply">
-<div class="meta"><b>${esc(c.name || '(no name)')}</b>${c.phone ? ` · +${esc(c.phone)}` : ' · matched by WhatsApp name'} · <span class="pill ${c.mode === 'auto' ? 'on' : ''}">${c.mode === 'auto' ? 'auto-send' : 'draft for me'}</span> · ${counts[c.id] || 0} messages stored</div>
+<div class="meta"><b>${esc(c.name || '(no name)')}</b>${c.phone ? ` · +${esc(c.phone)}` : ' · matched by WhatsApp name'} · <span class="pill ${c.mode === 'auto' ? 'on' : ''}">${c.mode === 'auto' ? 'auto-send' : 'draft for me'}</span>${c.locationOk ? ' · <span class="pill on">📍 sees location</span>' : ''} · ${counts[c.id] || 0} messages stored</div>
 <p class="in">Projects: ${esc(c.projects.join(', ') || 'none')}${c.notes ? ` · ${esc(c.notes)}` : ''}</p>
 <form method="post" action="/contact-delete" class="row"><input type="hidden" name="id" value="${esc(c.id)}"><button class="danger">Delete contact and messages</button></form></div>`).join('');
   const projectRows = projects.map((p) => `<div class="reply">
@@ -235,6 +236,7 @@ ${p.notes ? `<p class="in">${esc(p.notes)}</p>` : ''}
 <label for="c_projects">Projects (comma separated)</label><input id="c_projects" name="projects" type="text" placeholder="Beema365, Beemasamiti">
 <label for="c_mode">When they ask about a project</label><select id="c_mode" name="mode"><option value="draft">Send me a draft to approve</option><option value="auto">Auto-send the reply</option></select>
 <p class="help">Auto-send only works for contacts with a phone number, and only when the answer is in memory; otherwise you get a draft.</p>
+<label><input type="checkbox" name="locationOk" style="width:auto;margin-right:.5rem">Can see my location (the bot tells them the place when they ask where I am)</label>
 <label for="c_notes">Notes about this contact (the AI sees these)</label><textarea id="c_notes" name="notes" style="min-height:5rem" placeholder="Client contact at ... Prefers Roman Nepali."></textarea>
 <div class="row"><button>Save contact</button></div></form>
 <h2 style="margin-top:1.4rem">Projects</h2>${projectRows || '<p class="muted">No projects yet.</p>'}
@@ -292,6 +294,7 @@ ${errors?.length ? `<div class="msg err">${errors.map(esc).join('<br>')}</div>` 
 <section class="card"><h2>Auto replies</h2>${repliesCard()}</section>
 <section class="card"><h2>Contacts &amp; projects</h2>${await contactsCard()}</section>
 <section class="card"><h2>Your style</h2>${styleCard()}</section>
+<section class="card"><h2>Location</h2>${(() => { const l = lastLocation(); return l ? `<p>📍 <b>${esc(l.place)}</b>${l.area ? `, ${esc(l.area)}` : ''} <span class="muted">· ${esc(when(l.at))}</span></p>` : '<p class="muted">No location yet. Turn on location sharing in the phone app.</p>'; })()}<p class="muted">Only the place name is kept, never coordinates. Contacts marked "can see my location" get it when they ask where you are.</p></section>
 <section class="card"><h2>AI</h2>
 <p>Gemini: ${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'} · ${u.usedThisHour}/${s.maxLlmPerHour} replies this hour</p>
 ${lastAiError ? `<p class="muted">Last AI error: ${esc(lastAiError)}</p>` : ''}
@@ -314,7 +317,7 @@ ${groups.map((g) => `<section class="card"><h2>${esc(g)}</h2>${FIELDS.filter((f)
 // ---------------------------------------------------------------- JSON API for the phone app
 // Bearer-token only, never cookies, so a browser on another site can't drive it: it can't set
 // Authorization or a JSON content type without a CORS preflight, and no CORS headers are sent.
-const SWITCHES = ['dmAway', 'groupReplies', 'memoryReplies', 'meReplies', 'styleLearning'];
+const SWITCHES = ['dmAway', 'groupReplies', 'memoryReplies', 'meReplies', 'styleLearning', 'locationReplies'];
 
 // The style dataset as a download (dashboard cookie or app token), for training on the Mac.
 function sendExport(res) {
@@ -395,6 +398,15 @@ async function handleApi(req, res, url, { state, onDraft }) {
       const out = await saveFact(await body());
       return out.error ? json(out.retry ? 503 : 400, out) : json(200, out);
     }
+    if (route === 'POST /api/location') {
+      const err = setLocation(await body());
+      return err ? json(400, { error: err }) : json(200, { ok: true });
+    }
+    if (route === 'DELETE /api/location') {
+      clearLocation();
+      return json(200, { ok: true });
+    }
+    if (route === 'GET /api/location') return json(200, { location: lastLocation() });
     if (route === 'GET /api/style') return json(200, { ...styleStats(), profile: styleProfile() });
     if (route === 'GET /api/style/export') return sendExport(res);
     if (route === 'POST /api/style/rebuild') {
@@ -498,7 +510,7 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
           await onUnlink();
           return redirect('/?m=unlinked');
         case '/contact': {
-          const err = await saveContact(Object.fromEntries(['phone', 'name', 'projects', 'mode', 'notes'].map((k) => [k, form.get(k) || ''])));
+          const err = await saveContact({ ...Object.fromEntries(['phone', 'name', 'projects', 'mode', 'notes'].map((k) => [k, form.get(k) || ''])), locationOk: form.get('locationOk') === 'on' });
           return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=contact');
         }
         case '/contact-delete':

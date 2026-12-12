@@ -88,6 +88,10 @@ export const FIELDS = [
   { group: 'Sound like me', key: 'meSystemPrompt', label: 'Reply-as-me rules (system prompt)', type: 'prompt', def: DEFAULT_ME_SYSTEM_PROMPT },
   { group: 'Sound like me', key: 'mePrompt', label: 'Reply-as-me instruction', type: 'prompt', def: DEFAULT_ME_PROMPT },
 
+  { group: 'Location', key: 'locationReplies', label: 'Tell allowed contacts where I am when they ask', type: 'bool', def: true, help: 'Only contacts with "can see my location" on, matched by phone number. The phone app sends just the place name (e.g. Kupondole), never coordinates.' },
+  { group: 'Location', key: 'locationAfterSec', label: 'Wait before answering (seconds)', type: 'number', min: 0, max: 3600, def: 20, help: 'If you reply yourself within this time, the bot stays quiet.' },
+  { group: 'Location', key: 'locationMaxAgeMin', label: 'Only use a location newer than (minutes)', type: 'number', min: 5, max: 1440, def: 120, help: 'Older than this and the bot doesn\'t answer where you are.' },
+
   { group: 'Groups', key: 'groupReplies', label: 'Reply in groups when mentioned', type: 'bool', def: true },
   { group: 'Groups', key: 'triggerWords', label: 'Trigger words (comma separated)', type: 'text', def: env.TRIGGER_WORDS || 'aadarshadhakalg,aadarshadhakal,@aadarsha' },
   { group: 'Groups', key: 'groupCooldownSec', label: 'Min seconds between replies per group', type: 'number', min: 0, max: 3600, def: Math.round(num(env.CHAT_COOLDOWN_MS, 4000) / 1000) },

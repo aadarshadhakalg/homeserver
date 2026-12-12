@@ -84,7 +84,7 @@ export async function listContacts() {
   if (Date.now() - cache.at < 60_000) return cache.contacts;
   const rows = await bot(
     `MATCH (c:Contact) OPTIONAL MATCH (c)-[:WORKS_ON]->(p:Project)
-     RETURN c.id AS id, c.phone AS phone, c.name AS name, c.mode AS mode, c.notes AS notes, collect(p.name) AS projects
+     RETURN c.id AS id, c.phone AS phone, c.name AS name, c.mode AS mode, c.notes AS notes, coalesce(c.locationOk, false) AS locationOk, collect(p.name) AS projects
      ORDER BY c.name`,
   );
   if (!rows) return cache.contacts; // keep the last good list while FalkorDB is away
@@ -117,14 +117,16 @@ export async function deleteProject(name) {
   invalidate();
 }
 
-export async function saveContact({ phone, name, projects, mode, notes }) {
+// locationOk: may this contact be told where Aadarsha is. Left out (undefined) = keep as it was.
+export async function saveContact({ phone, name, projects, mode, notes, locationOk }) {
   const c = { phone: phoneDigits(phone), name: String(name || '').trim().slice(0, 80) };
   if (!c.phone && !c.name) return 'Give a phone number or a WhatsApp name.';
   if (c.phone && c.phone.length < 8) return 'Phone: country code + number, e.g. 9779812345678.';
   const id = contactId(c);
   const ok = await bot(
     `MERGE (c:Contact {id: $id})
-     SET c.phone = $phone, c.name = $name, c.mode = $mode, c.notes = $notes
+     SET c.phone = $phone, c.name = $name, c.mode = $mode, c.notes = $notes,
+         c.locationOk = CASE WHEN $locationOk IS NULL THEN coalesce(c.locationOk, false) ELSE $locationOk END
      WITH c
      OPTIONAL MATCH (c)-[old:WORKS_ON]->(:Project) DELETE old
      WITH DISTINCT c
@@ -132,7 +134,10 @@ export async function saveContact({ phone, name, projects, mode, notes }) {
      MERGE (p:Project {name: pname})
      MERGE (c)-[:WORKS_ON]->(p)
      RETURN count(p)`,
-    { id, ...c, mode: mode === 'auto' ? 'auto' : 'draft', notes: String(notes || '').slice(0, 4000), projects: list(projects) },
+    {
+      id, ...c, mode: mode === 'auto' ? 'auto' : 'draft', notes: String(notes || '').slice(0, 4000), projects: list(projects),
+      locationOk: locationOk === undefined || locationOk === null ? null : locationOk === true || locationOk === 'on' || locationOk === 'true',
+    },
   );
   invalidate();
   return ok ? null : 'Could not reach FalkorDB.';
