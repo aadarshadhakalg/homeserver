@@ -2,104 +2,96 @@
 // budget is spent, or the API fails. Chat text is untrusted input: the model has no tools,
 // so the worst a prompt injection can do is make the bot say something silly.
 // Model, key, prompts and limits come from settings() on every call (dashboard-editable).
-import { ApiError, GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { settings } from './settings.mjs';
+import { PROVIDERS, complete } from './providers.mjs';
+import { aiKeys, settings } from './settings.mjs';
 import { profileSamples, profileStale, saveProfile, styleStats } from './style.mjs';
 
-// Several keys can be saved (comma or space separated). A key that answers 429 (quota) or
-// 401/403 (bad key) rests for a while and the call moves straight on to the next one.
-const clients = new Map(); // key -> GoogleGenAI
-const restingUntil = new Map(); // key -> ms
-export const apiKeys = () => [...new Set(String(settings().geminiApiKey || '').split(/[\s,]+/).filter(Boolean))];
-const clientFor = (key) => {
-  if (!clients.has(key)) clients.set(key, new GoogleGenAI({ apiKey: key }));
-  return clients.get(key);
-};
-let nextKey = 0; // the key that last worked goes first
+// AI keys from any provider, tried in the order set on the dashboard. A key that answers 429
+// (quota) rests until its retry time, a bad key six hours, any other failure (timeout, server
+// error, unknown model) two minutes; the call moves straight on to the next key.
+const restingUntil = new Map(); // id -> ms
+const stats = new Map(); // id -> { calls, ok, lastOk, lastError }
+const activeKeys = () => aiKeys().filter((k) => k.on !== false && k.key && k.model);
 
-export const llmEnabled = () => apiKeys().length > 0;
+export const llmEnabled = () => activeKeys().length > 0;
+export const apiKeys = () => activeKeys().map((k) => k.key);
 
-/** For the dashboard: how many keys, and how many are resting after a quota or key error. */
+/** For the dashboard: per-key state, by id. */
+export const keyState = (id) => ({ ...(stats.get(id) || { calls: 0, ok: 0 }), restingUntil: (restingUntil.get(id) || 0) > Date.now() ? restingUntil.get(id) : 0 });
 export const keyStatus = () => {
-  const keys = apiKeys();
+  const keys = activeKeys();
   const now = Date.now();
-  return { total: keys.length, resting: keys.filter((k) => (restingUntil.get(k) || 0) > now).length };
+  return { total: keys.length, resting: keys.filter((k) => (restingUntil.get(k.id) || 0) > now).length };
 };
+/** Forget a key's rest, e.g. after its model was changed. */
+export const wakeKey = (id) => restingUntil.delete(id);
 
-// How long to leave a key alone after an error, or 0 to not try another key.
 function restFor(err) {
-  const status = err instanceof ApiError ? err.status : 0;
+  const status = err?.status || 0;
   const msg = String(err?.message || '');
-  if (status === 401 || status === 403 || /API_KEY_INVALID|API key not valid|API key expired/i.test(msg)) return 6 * 3600_000; // revoked or wrong key
-  if (status !== 429) return 0;
-  if (/per ?day|PerDay|daily/i.test(msg)) return 3600_000; // daily quota: check again in an hour
-  const m = msg.match(/retry in ([\d.]+)s/i) || msg.match(/"retryDelay":\s*"(\d+)s"/);
-  return m ? Math.max(10_000, Number(m[1]) * 1000) : 60_000; // per-minute limit
+  if (status === 401 || status === 403 || /API_KEY_INVALID|API key not valid|API key expired|invalid x-api-key|Incorrect API key/i.test(msg)) return 6 * 3600_000;
+  if (status === 429) {
+    if (/per ?day|PerDay|daily/i.test(msg)) return 3600_000;
+    const m = msg.match(/retry in ([\d.]+)s/i) || msg.match(/"retryDelay":\s*"(\d+)s"/);
+    return m ? Math.max(10_000, Number(m[1]) * 1000) : 60_000;
+  }
+  return 120_000;
 }
 
-let windowStart = Date.now();
+let budgetHour = 0;
 let usedThisHour = 0;
-export const usage = () => ({ usedThisHour, windowStart });
-
 function budgetOk() {
-  if (Date.now() - windowStart > 3_600_000) {
-    windowStart = Date.now();
+  const hour = Math.floor(Date.now() / 3_600_000);
+  if (hour !== budgetHour) {
+    budgetHour = hour;
     usedThisHour = 0;
   }
   return usedThisHour < settings().maxLlmPerHour;
 }
+export const usage = () => (budgetOk(), { usedThisHour });
 
 export let lastAiError = null;
+export let lastAiModel = null;
 
 // opts: systemInstruction and thinkingLevel override the dashboard defaults for one call.
 async function generate(contents, maxOutputTokens, opts = {}) {
-  const keys = apiKeys();
+  const keys = activeKeys();
   if (!keys.length || !budgetOk()) return null;
   usedThisHour++;
   const now = Date.now();
-  const order = keys.map((_, i) => keys[(nextKey + i) % keys.length]);
-  const ready = order.filter((k) => (restingUntil.get(k) || 0) <= now);
+  const ready = keys.filter((k) => (restingUntil.get(k.id) || 0) <= now);
   if (!ready.length) {
-    lastAiError = `${new Date().toISOString()} all ${keys.length} Gemini keys are resting after quota errors`;
+    lastAiError = `${new Date().toISOString()} all ${keys.length} AI keys are resting after errors`;
     return null;
   }
-  for (const key of ready) {
-    const out = await generateWith(key, contents, maxOutputTokens, opts);
-    if (out.ok) {
-      nextKey = keys.indexOf(key);
-      return out.text;
+  const s = settings();
+  for (const k of ready) {
+    const st = stats.get(k.id) || { calls: 0, ok: 0 };
+    stats.set(k.id, st);
+    st.calls++;
+    try {
+      const raw = await complete(k, contents, {
+        system: opts.systemInstruction || s.systemPrompt,
+        maxTokens: maxOutputTokens,
+        thinkingLevel: opts.thinkingLevel || s.thinkingLevel,
+        timeoutMs: s.aiTimeoutSec * 1000,
+      });
+      st.ok++;
+      st.lastOk = Date.now();
+      lastAiError = null;
+      lastAiModel = `${PROVIDERS[k.provider]?.label || k.provider} · ${k.model}`;
+      // WhatsApp bolds with *one* asterisk; Markdown's ** would show up literally.
+      const text = (raw || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim();
+      return text || null;
+    } catch (err) {
+      const rest = restFor(err);
+      restingUntil.set(k.id, Date.now() + rest);
+      st.lastError = `${new Date().toISOString()} ${err?.status ? `HTTP ${err.status}: ` : ''}${String(err?.message || err).slice(0, 200)}`;
+      lastAiError = `${PROVIDERS[k.provider]?.label || k.provider} ${k.model} (…${k.key.slice(-4)}): ${st.lastError}`;
+      console.warn(`ai key ${k.provider}/${k.model} …${k.key.slice(-4)} failed, resting ${Math.round(rest / 1000)}s, trying the next`, st.lastError);
     }
-    const rest = restFor(out.err);
-    if (!rest) return null; // not a key problem (timeout, bad request): another key won't help
-    restingUntil.set(key, Date.now() + rest);
-    console.warn(`gemini key …${key.slice(-4)} resting ${Math.round(rest / 1000)}s, trying the next key`);
   }
   return null;
-}
-
-async function generateWith(key, contents, maxOutputTokens, opts) {
-  const s = settings();
-  try {
-    const response = await clientFor(key).models.generateContent({
-      model: s.geminiModel,
-      contents,
-      config: {
-        systemInstruction: opts.systemInstruction || s.systemPrompt,
-        thinkingConfig: { thinkingLevel: ThinkingLevel[opts.thinkingLevel || s.thinkingLevel] || ThinkingLevel.MINIMAL },
-        maxOutputTokens, // includes thinking tokens on Gemini 3.x
-        abortSignal: AbortSignal.timeout(s.aiTimeoutSec * 1000),
-      },
-    });
-    if (response.promptFeedback?.blockReason) return { ok: true, text: null };
-    // WhatsApp bolds with *one* asterisk; Markdown's ** would show up literally.
-    const text = (response.text || '').replace(/\*\*(.+?)\*\*/g, '*$1*').trim();
-    lastAiError = null;
-    return { ok: true, text: text || null };
-  } catch (err) {
-    lastAiError = `${new Date().toISOString()} key …${key.slice(-4)} ${err instanceof ApiError ? `HTTP ${err.status}: ` : ''}${(err?.message || String(err)).slice(0, 200)}`;
-    console.error('gemini call failed', lastAiError);
-    return { ok: false, err };
-  }
 }
 
 const transcriptOf = (history) => history.map((h) => `${h.name}: ${h.text}`).join('\n');
@@ -133,7 +125,7 @@ export async function awayMessage({ history }) {
 export async function testReply(sample) {
   const started = Date.now();
   const text = await awayMessage({ history: [{ name: 'Test', text: sample || 'k cha dai?' }] });
-  return { text, ms: Date.now() - started, error: text ? null : lastAiError };
+  return { text, ms: Date.now() - started, error: text ? null : lastAiError, model: text ? lastAiModel : null };
 }
 
 // ---------------------------------------------------------------- replies from memory

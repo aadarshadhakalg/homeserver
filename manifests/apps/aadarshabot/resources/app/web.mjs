@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { keyStatus, lastAiError, llmEnabled, refreshStyleProfile, testReply, usage } from './brain.mjs';
+import { keyState, keyStatus, lastAiError, lastAiModel, llmEnabled, refreshStyleProfile, testReply, usage, wakeKey } from './brain.mjs';
+import { PROVIDERS, listModels, pickModel } from './providers.mjs';
 import { recentDrafts } from './drafts.mjs';
 import {
   deleteContact, deleteGroup, deleteProject, listContacts, listGroups, listProjects, saveGroup, memoryConfigured, memoryProjects, memoryStatus, messageCounts, saveContact, saveFact, saveProject,
@@ -15,7 +16,7 @@ import { countingSince, dailyReplies, recentReplies } from './replies.mjs';
 import { exportPath, styleProfile, styleStats } from './style.mjs';
 import { clearLocation, lastLocation, setLocation } from './location.mjs';
 import {
-  FIELDS, checkPassword, clearApiKey, loginConfigured, passwordFingerprint, setPassword, setSwitch, settings, updateFromForm,
+  FIELDS, aiKeys, checkPassword, clearApiKey, setAiKeys, loginConfigured, passwordFingerprint, setPassword, setSwitch, settings, updateFromForm,
 } from './settings.mjs';
 
 const SESSION_DAYS = 7;
@@ -183,6 +184,7 @@ pre{white-space:pre-wrap;margin:.5rem 0 0;background:var(--bg);border:1px solid 
 .reply .in{color:var(--sub);margin:.3rem 0 0}.reply .out{margin:.2rem 0 0}.replies{max-height:34rem;overflow-y:auto;padding-right:.3rem}
 .reply .row{margin-top:.55rem}.person{display:flex;gap:.75rem;align-items:flex-start}.av{flex:none;width:34px;height:34px;border-radius:50%;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font-weight:650;font-size:.85rem;color:var(--sub)}
 .person .body{flex:1;min-width:0}.empty{color:var(--faint);padding:1.2rem 0;text-align:center}
+.keyrow{display:flex;gap:.8rem}.keyrow .kn{flex:none;width:26px;height:26px;border-radius:8px;background:var(--panel2);border:1px solid var(--line2);display:grid;place-items:center;font-size:.8rem;color:var(--sub)}.keyrow .body{flex:1;min-width:0}button:disabled{opacity:.35;cursor:default}
 .members{display:flex;flex-wrap:wrap;gap:.4rem}.mem{display:inline-flex;align-items:center;gap:.4rem;margin:0;padding:.35rem .65rem;border:1px solid var(--line2);border-radius:99px;background:var(--bg);font-size:.82rem;cursor:pointer}.mem input{accent-color:var(--accent);margin:0}
 .save{position:sticky;bottom:0;padding:.8rem 0;background:linear-gradient(transparent,var(--bg) 35%);display:flex;justify-content:flex-end;gap:.6rem;align-items:center}
 .login{max-width:380px;margin:14vh auto 0;padding:0 1rem}.login h1{margin:0 0 1rem}
@@ -209,7 +211,9 @@ ${error ? `<div class="msg err">${esc(error)}</div>` : ''}
 const FLASH = {
   saved: ['ok', 'Settings saved. They apply right away.'],
   password: ['ok', 'Password changed. Other devices are signed out.'],
-  keycleared: ['ok', 'API key removed. The bot now uses built-in lines.'],
+  keycleared: ['ok', 'All AI keys removed. The bot now uses built-in lines.'],
+  keyadded: ['ok', 'Key added and checked. It is tried after the ones above it.'],
+  keyupdated: ['ok', 'AI keys updated.'],
   unlinked: ['ok', 'WhatsApp unlinked. Scan the new QR to link again.'],
   paired: ['ok', 'Pairing code requested. It appears in the WhatsApp card.'],
   pwshort: ['err', 'New password must be at least 10 characters, and both boxes must match.'],
@@ -429,7 +433,7 @@ const VIEWS = [
 
 async function dashboard(state, flash, errors) {
   const s = settings();
-  const groups = [...new Set(FIELDS.map((f) => f.group))];
+  const groups = [...new Set(FIELDS.filter((f) => !f.hidden).map((f) => f.group))];
   const u = usage();
   const k = keyStatus();
   const pp = await people();
@@ -444,9 +448,9 @@ async function dashboard(state, flash, errors) {
   const [kind, text] = flash === 'draft' && lastDraftResult ? [lastDraftResult.startsWith('✅') || lastDraftResult.startsWith('🗑') ? 'ok' : 'err', lastDraftResult] : FLASH[flash] || [];
   const badge = { drafts: pending ? `<span class="badge hot">${pending}</span>` : '', contacts: pp.contacts.length ? `<span class="badge">${pp.contacts.length}</span>` : '' };
 
-  const aiChip = !llmEnabled() ? '<span class="chip bad"><i></i>Gemini off</span>'
-    : k.resting === k.total ? '<span class="chip bad"><i></i>All Gemini keys resting</span>'
-      : lastAiError ? '<span class="chip warn"><i></i>Gemini: last call failed</span>' : '<span class="chip ok"><i></i>Gemini ready</span>';
+  const aiChip = !llmEnabled() ? '<span class="chip bad"><i></i>AI off</span>'
+    : k.resting === k.total ? '<span class="chip bad"><i></i>All AI keys resting</span>'
+      : lastAiError ? '<span class="chip warn"><i></i>AI: last call failed</span>' : '<span class="chip ok"><i></i>AI ready</span>';
   const chips = `<div class="chips"><span class="chip ${connected ? 'ok' : 'bad'}"><i></i>WhatsApp ${connected ? 'connected' : esc(state.status)}</span>
 ${aiChip}<span class="chip ${pp.error || !memoryStatus.ok ? 'bad' : 'ok'}"><i></i>FalkorDB</span></div>`;
 
@@ -454,7 +458,7 @@ ${aiChip}<span class="chip ${pp.error || !memoryStatus.ok ? 'bad' : 'ok'}"><i></
   const overview = `<div class="kpis">
 <a class="kpi" href="#replies"><div class="k">Auto replies today</div><div class="v">${today}</div><div class="d">${week} in 7 days${lastWeek || week ? ` · ${delta >= 0 ? '+' : '−'}${Math.abs(delta)} vs the week before` : ''}</div></a>
 <a class="kpi" href="#drafts"><div class="k">Drafts waiting</div><div class="v">${pending}</div><div class="d">${pending ? 'need your OK' : 'all clear'}</div></a>
-<a class="kpi" href="#ai"><div class="k">Gemini this hour</div><div class="v">${u.usedThisHour}<span class="muted"> / ${s.maxLlmPerHour}</span></div><div class="d">${k.total} key${k.total === 1 ? '' : 's'}${k.resting ? `, ${k.resting} resting` : ''}</div></a>
+<a class="kpi" href="#ai"><div class="k">AI calls this hour</div><div class="v">${u.usedThisHour}<span class="muted"> / ${s.maxLlmPerHour}</span></div><div class="d">${k.total} key${k.total === 1 ? '' : 's'}${k.resting ? `, ${k.resting} resting` : ''}</div></a>
 <a class="kpi" href="#location"><div class="k">Where you are</div><div class="v s">${loc ? `📍 ${esc(loc.place)}` : '—'}</div><div class="d">${loc ? esc(ago(loc.at)) : 'turn on in the phone app'}</div></a></div>
 <div class="grid g21">
 ${card('Auto replies, last 14 days', activityChart())}
@@ -472,17 +476,44 @@ ${card('At a glance', `<table>
 ${card('Waiting for you', draftsCard(true), '<a href="#drafts">All drafts</a>')}
 ${card('Latest replies', repliesCard(6), '<a href="#replies">All replies</a>')}</div>`;
 
-  const ai = `<div class="grid g2">
-${card('Gemini', `<table>
+  const keys = aiKeys();
+  const keyRows = keys.map((key, i) => {
+    const st = keyState(key.id);
+    const prov = PROVIDERS[key.provider]?.label || key.provider;
+    const models = [...new Set([key.model, ...(key.models || []), ...(PROVIDERS[key.provider]?.prefer || [])].filter(Boolean))];
+    const state = key.on === false ? '<span class="pill">off</span>'
+      : st.restingUntil ? `<span class="pill off">resting until ${esc(when(st.restingUntil))}</span>`
+        : st.lastOk ? '<span class="pill on">working</span>' : '<span class="pill">not used yet</span>';
+    return `<div class="reply keyrow"><div class="kn">${i + 1}</div><div class="body">
+<div><b>${esc(prov)}</b> <span class="muted">…${esc(key.key.slice(-4))}${key.label ? ` · ${esc(key.label)}` : ''}</span> ${state} <span class="muted">· ${st.ok}/${st.calls} calls ok</span></div>
+<form method="post" action="/ai-key" class="row" style="margin-top:.5rem"><input type="hidden" name="id" value="${esc(key.id)}">
+<select name="model" style="flex:1;min-width:12rem">${models.map((m) => `<option ${m === key.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+<button class="ghost sm" name="action" value="model">Use model</button>
+<button class="ghost sm" name="action" value="up" ${i === 0 ? 'disabled' : ''} title="Try earlier">↑</button>
+<button class="ghost sm" name="action" value="down" ${i === keys.length - 1 ? 'disabled' : ''} title="Try later">↓</button>
+<button class="ghost sm" name="action" value="toggle">${key.on === false ? 'Turn on' : 'Turn off'}</button>
+<button class="ghost sm" name="action" value="refresh" title="Reload the model list from the provider">⟳</button>
+<button class="danger sm" name="action" value="remove">Remove</button></form>
+${st.lastError ? `<p class="muted" style="margin-top:.4rem">Last error: ${esc(st.lastError)}</p>` : ''}</div></div>`;
+  }).join('');
+  const ai = `${card(`AI keys <span class="muted">${keys.length}</span>`, `<p class="muted" style="margin-top:0">Tried top to bottom. When one fails (out of quota, bad key, down) the same message goes straight to the next. Mix providers freely.</p>
+<div>${keyRows || '<p class="empty">No keys yet. Add one below; without any, the bot uses its built-in lines.</p>'}</div>
+<form method="post" action="/ai-key-add"><h3>Add a key</h3><div class="grid g3">
+<div><label for="k_p">Provider</label><select id="k_p" name="provider">${Object.entries(PROVIDERS).map(([id, p]) => `<option value="${id}">${esc(p.label)}</option>`).join('')}</select></div>
+<div><label for="k_k">API key</label><input id="k_k" name="key" type="password" autocomplete="off" required placeholder="Paste the key"></div>
+<div><label for="k_l">Label (optional)</label><input id="k_l" name="label" type="text" placeholder="personal, work…"></div></div>
+<p class="help">The key is checked by listing its models; the best fast one is picked and you can change it after. Keys stay in the bot's settings file and are only sent to their own provider.</p>
+<div class="row"><button>Add key</button>${keys.length ? '<button class="danger" formaction="/clear-key" formnovalidate>Remove all keys</button>' : ''}</div></form>`)}
+<div class="grid g2">
+${card('Usage', `<table>
 <tr><td>Status</td><td class="n">${llmEnabled() ? '<span class="pill on">on</span>' : '<span class="pill off">off, using built-in lines</span>'}</td></tr>
-<tr><td>Keys</td><td class="n">${k.total}${k.resting ? ` <span class="pill off">${k.resting} resting</span>` : ''}</td></tr>
+<tr><td>Keys in use</td><td class="n">${k.total}${k.resting ? ` <span class="pill off">${k.resting} resting</span>` : ''}</td></tr>
 <tr><td>Calls this hour</td><td class="n">${u.usedThisHour} / ${s.maxLlmPerHour}</td></tr>
-<tr><td>Model</td><td class="n">${esc(s.geminiModel || '')}</td></tr></table>
+<tr><td>Last answered by</td><td class="n">${esc(lastAiModel || '—')}</td></tr></table>
 ${lastAiError ? `<p class="muted" style="margin-top:.8rem">Last error: ${esc(lastAiError)}</p>` : ''}
-<p class="muted" style="margin-top:.8rem">Add or replace keys in <a href="#settings">Settings › AI</a>, separated by commas.</p>
-${s.geminiApiKey ? '<form method="post" action="/clear-key" class="row"><button class="danger sm">Remove all API keys</button></form>' : ''}`)}
+<p class="muted" style="margin-top:.8rem">Hourly limit, timeout and thinking level (Gemini only) are in <a href="#settings">Settings › AI</a>.</p>`)}
 ${card('Try a reply', `<form method="post" action="/test" class="row" style="margin-top:0"><input name="sample" type="text" value="${esc(lastTest?.sample || 'k cha dai?')}"><button class="ghost">Test</button></form>
-${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms with the settings saved at the time</p>` : '<p class="muted">Sends a sample message through the away-reply prompt.</p>'}`)}</div>`;
+${lastTest ? `<pre>${lastTest.text ? esc(lastTest.text) : `No AI reply${lastTest.error ? `: ${esc(lastTest.error)}` : ' (no key or hourly limit reached)'}`}</pre><p class="muted">${lastTest.ms} ms${lastTest.model ? ` · ${esc(lastTest.model)}` : ''}</p>` : '<p class="muted">Sends a sample message through the away-reply prompt, using the first working key.</p>'}`)}</div>`;
 
   const location = `<div class="grid g2">
 ${card('Last place', loc ? `<div class="kpi" style="border:0;padding:0"><div class="v">📍 ${esc(loc.place)}</div><div class="d">${loc.area ? `${esc(loc.area)} · ` : ''}${esc(when(loc.at))} (${esc(ago(loc.at))})</div></div>
@@ -491,7 +522,7 @@ ${card('Who can see it', `${pp.contacts.filter((c) => c.seesLocation).map((c) =>
 <p class="muted" style="margin-top:.6rem">Only the place name is kept, never coordinates. The bot answers "kaha xau?" from these contacts after ${s.locationAfterSec} s if you haven't replied.</p>`)}</div>`;
 
   const settingsView = `<form method="post" action="/settings"><div class="grid g2">
-${groups.map((g) => card(esc(g), FIELDS.filter((f) => f.group === g).map((f) => field(f, s)).join(''))).join('')}
+${groups.map((g) => card(esc(g), FIELDS.filter((f) => f.group === g && !f.hidden).map((f) => field(f, s)).join('') + (g === 'AI' ? '<p class="help" style="margin-top:1rem">Keys, providers and models are on the <a href="#ai">AI</a> page.</p>' : ''))).join('')}
 ${card('Password', '<p class="muted">Changing it signs out every other device and the phone app.</p><div class="row"><a href="#password"><button class="ghost" type="button">Change password</button></a></div>')}</div>
 <div class="save"><span class="muted">Changes apply right away.</span><button>Save settings</button></div></form>
 <section class="card" id="password" style="max-width:520px"><h2>Change password</h2><form method="post" action="/password">
@@ -754,6 +785,45 @@ export function startWeb({ port, publicHost, state, onPair, onUnlink, onDraft })
         case '/group': {
           const err = await saveGroup({ name: form.get('name'), projects: form.get('projects'), notes: form.get('notes'), locationOk: form.get('locationOk') === 'on', members: form.getAll('members') });
           return err ? send(400, await dashboard(await withQr(), null, [err])) : redirect('/?m=group');
+        }
+        case '/ai-key-add': {
+          const provider = form.get('provider');
+          const key = (form.get('key') || '').trim();
+          if (!PROVIDERS[provider] || !key) return send(400, await dashboard(await withQr(), null, ['Pick a provider and paste a key.']));
+          if (aiKeys().some((x) => x.key === key)) return send(400, await dashboard(await withQr(), null, ['That key is already in the list.']));
+          let models;
+          try {
+            models = await listModels(provider, key);
+          } catch (err) {
+            return send(400, await dashboard(await withQr(), null, [`${PROVIDERS[provider].label} refused the key: ${err?.status ? `HTTP ${err.status} ` : ''}${String(err?.message || err).slice(0, 200)}`]));
+          }
+          const entry = { id: crypto.randomBytes(6).toString('hex'), provider, key, model: pickModel(provider, models), label: (form.get('label') || '').trim().slice(0, 40), on: true, models: models.slice(0, 80) };
+          setAiKeys([...aiKeys(), entry]);
+          return redirect('/?m=keyadded');
+        }
+        case '/ai-key': {
+          const list = aiKeys().map((x) => ({ ...x }));
+          const i = list.findIndex((x) => x.id === form.get('id'));
+          if (i < 0) return redirect('/?m=keyupdated');
+          const action = form.get('action');
+          if (action === 'remove') list.splice(i, 1);
+          else if (action === 'up' && i > 0) [list[i - 1], list[i]] = [list[i], list[i - 1]];
+          else if (action === 'down' && i < list.length - 1) [list[i + 1], list[i]] = [list[i], list[i + 1]];
+          else if (action === 'toggle') list[i].on = list[i].on === false;
+          else if (action === 'model') {
+            const m = (form.get('model') || '').trim();
+            if (!/^[\w.:\-/]{1,100}$/.test(m)) return send(400, await dashboard(await withQr(), null, ['That model name looks wrong.']));
+            list[i].model = m;
+          } else if (action === 'refresh') {
+            try {
+              list[i].models = (await listModels(list[i].provider, list[i].key)).slice(0, 80);
+            } catch (err) {
+              return send(400, await dashboard(await withQr(), null, [`Could not list models: ${String(err?.message || err).slice(0, 200)}`]));
+            }
+          }
+          wakeKey(list[i]?.id || '');
+          setAiKeys(list);
+          return redirect('/?m=keyupdated');
         }
         case '/group-delete':
           await deleteGroup(form.get('name') || '');
