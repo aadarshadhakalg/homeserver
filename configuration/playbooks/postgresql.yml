@@ -46,6 +46,7 @@
       ansible.builtin.dnf:
         name:
           - postgresql-server
+          - postgresql-contrib # extensions such as citext (trusted, so app roles can create them)
           - python3-psycopg2 # required by the community.postgresql modules
         state: present
 
