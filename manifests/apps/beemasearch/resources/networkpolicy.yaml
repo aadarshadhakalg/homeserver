@@ -1,0 +1,42 @@
+# Site and dashboard: inbound only from ingress-nginx (kube-system in RKE2); outbound only to the API and DNS.
+# The site also takes the API's revalidation calls.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: beemasearch-frontends
+spec:
+  podSelector:
+    matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [beemasearch-web, beemasearch-admin] }]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: beemasearch-api } }
+      ports: [{ port: 3000 }]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: beemasearch-api } } }]
+      ports: [{ port: 8080 }]
+---
+# API: inbound only from the site and dashboard. Outbound only to PostgreSQL on the database VM, the site
+# (revalidation) and DNS. Nothing on the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: beemasearch-api
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: beemasearch-api } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions: [{ key: app.kubernetes.io/name, operator: In, values: [beemasearch-web, beemasearch-admin] }]
+      ports: [{ port: 8080 }]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } } }]
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to: [{ ipBlock: { cidr: 10.0.0.105/32 } }]
+      ports: [{ port: 5432, protocol: TCP }]
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: beemasearch-web } } }]
+      ports: [{ port: 3000 }]

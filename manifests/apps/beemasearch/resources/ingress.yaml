@@ -1,0 +1,32 @@
+# Both hosts are public the moment Argo syncs (Cloudflare routes *.aadarshadhakal.com.np here).
+# The site is read-only and built with SITE_NOINDEX=1 (a preview host, kept out of search). The dashboard
+# needs a password plus two-step sign-in for everything except /login; the API itself has no Ingress.
+# The dashboard is beemasearch-admin, not admin.beemasearch: the wildcard DNS record and Cloudflare's
+# certificate cover one level only.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: beemasearch-web
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: beemasearch.aadarshadhakal.com.np
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: beemasearch-web, port: { name: http } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: beemasearch-admin
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: beemasearch-admin.aadarshadhakal.com.np
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: beemasearch-admin, port: { name: http } } }

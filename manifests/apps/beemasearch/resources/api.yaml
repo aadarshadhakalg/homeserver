@@ -1,0 +1,55 @@
+# Rust API. Not exposed: only the site and dashboard pods reach it (networkpolicy.yaml).
+# Runs its migrations on start, so one replica keeps two pods from racing them on an upgrade.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: beemasearch-api
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: beemasearch-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: beemasearch-api }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:   # never on the etcd node
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: DoesNotExist }]
+      imagePullSecrets: [{ name: harbor-pull }]
+      containers:
+        - name: api
+          image: harbor.aadarshadhakal.com.np/beemasearch/api
+          args: [serve]
+          env:
+            - { name: BIND, value: "0.0.0.0:8080" }
+            - { name: RUST_LOG, value: info }
+            # Cloudflare terminates TLS, so browsers only ever see https: the session cookie must be Secure.
+            - { name: COOKIE_SECURE, value: "true" }
+            - { name: REQUIRE_MFA, value: "true" }
+            - { name: SITE_REVALIDATE_URL, value: http://beemasearch-web:3000/api/revalidate }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: beemasearch-secrets, key: DATABASE_URL } }
+            - name: MFA_ENCRYPTION_KEY
+              valueFrom: { secretKeyRef: { name: beemasearch-secrets, key: MFA_ENCRYPTION_KEY } }
+            - name: SITE_REVALIDATE_SECRET
+              valueFrom: { secretKeyRef: { name: beemasearch-secrets, key: REVALIDATE_SECRET } }
+          ports: [{ containerPort: 8080, name: http }]
+          readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 30, failureThreshold: 5 }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { cpu: 500m, memory: 256Mi }   # Argon2id hashing takes ~19 MiB per sign-in
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: beemasearch-api
+spec:
+  selector: { app.kubernetes.io/name: beemasearch-api }
+  ports: [{ name: http, port: 8080, targetPort: http }]

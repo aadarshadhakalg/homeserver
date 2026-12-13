@@ -1,0 +1,71 @@
+# Public site. One replica: Next keeps its data cache in the pod, and a tag refresh reaches only the pod it
+# hits, so a second replica would serve stale pages after a publish.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: beemasearch-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: beemasearch-web }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: beemasearch-web }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: DoesNotExist }]
+      imagePullSecrets: [{ name: harbor-pull }]
+      containers:
+        - name: web
+          image: harbor.aadarshadhakal.com.np/beemasearch/web
+          env:
+            - { name: API_URL, value: http://beemasearch-api:8080 }
+            - name: REVALIDATE_SECRET
+              valueFrom: { secretKeyRef: { name: beemasearch-secrets, key: REVALIDATE_SECRET } }
+          ports: [{ containerPort: 3000, name: http }]
+          # The image is built away from the cluster, so its prerendered pages may be empty or old. Once the
+          # server answers, expire every tag (each detail page also carries its list tag) so the first
+          # visitor or crawler gets current data.
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - node
+                  - -e
+                  - |
+                    const body = JSON.stringify({ tags: ["insurers", "calculators", "products", "guides"], now: true });
+                    const go = async (n) => {
+                      try {
+                        const r = await fetch("http://127.0.0.1:3000/api/revalidate", { method: "POST", body,
+                          headers: { "content-type": "application/json", "x-revalidate-secret": process.env.REVALIDATE_SECRET } });
+                        if (r.ok) return;
+                      } catch {}
+                      if (n > 0) { await new Promise((ok) => setTimeout(ok, 1000)); return go(n - 1); }
+                      process.exit(1);
+                    };
+                    go(60);
+          readinessProbe: { httpGet: { path: /robots.txt, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /robots.txt, port: http }, periodSeconds: 30, failureThreshold: 5 }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: cache, mountPath: /app/.next/cache }   # rendered pages; rebuilt from the API after a restart
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: cache, emptyDir: { sizeLimit: 512Mi } }
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: beemasearch-web
+spec:
+  selector: { app.kubernetes.io/name: beemasearch-web }
+  ports: [{ name: http, port: 3000, targetPort: http }]

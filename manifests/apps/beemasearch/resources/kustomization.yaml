@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: beemasearch
+resources:
+  - namespace.yaml
+  - api.yaml
+  - web.yaml
+  - admin.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+# Built by CI in aadarshadhakalg/beemasamiti-project. All three come from one commit, so they always agree
+# on the API's shape. Pinned by commit sha, never latest.
+images:
+  - name: harbor.aadarshadhakal.com.np/beemasearch/api
+    newTag: sha-09d71d109f7f81e98e2e45f6b262533e366a1a01
+  - name: harbor.aadarshadhakal.com.np/beemasearch/web
+    newTag: sha-09d71d109f7f81e98e2e45f6b262533e366a1a01
+  - name: harbor.aadarshadhakal.com.np/beemasearch/admin
+    newTag: sha-09d71d109f7f81e98e2e45f6b262533e366a1a01
