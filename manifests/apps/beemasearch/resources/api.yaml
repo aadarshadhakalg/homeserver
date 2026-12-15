@@ -38,12 +38,29 @@ spec:
               valueFrom: { secretKeyRef: { name: beemasearch-secrets, key: MFA_ENCRYPTION_KEY } }
             - name: SITE_REVALIDATE_SECRET
               valueFrom: { secretKeyRef: { name: beemasearch-secrets, key: REVALIDATE_SECRET } }
+            # Links in account emails (verify, reset, invitation) point here.
+            - { name: SITE_URL, value: "https://beemasearch.aadarshadhakal.com.np" }
+            # Email: placeholder. Until a Secret named beemasearch-smtp exists (keys SMTP_HOST, SMTP_PORT,
+            # SMTP_SECURITY, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM), these stay unset and the API writes each
+            # email, with its link, to its log instead of sending it.
+            - name: SMTP_HOST
+              valueFrom: { secretKeyRef: { name: beemasearch-smtp, key: SMTP_HOST, optional: true } }
+            - name: SMTP_PORT
+              valueFrom: { secretKeyRef: { name: beemasearch-smtp, key: SMTP_PORT, optional: true } }
+            - name: SMTP_SECURITY
+              valueFrom: { secretKeyRef: { name: beemasearch-smtp, key: SMTP_SECURITY, optional: true } }
+            - name: SMTP_USERNAME
+              valueFrom: { secretKeyRef: { name: beemasearch-smtp, key: SMTP_USERNAME, optional: true } }
+            - name: SMTP_PASSWORD
+              valueFrom: { secretKeyRef: { name: beemasearch-smtp, key: SMTP_PASSWORD, optional: true } }
+            - name: SMTP_FROM
+              valueFrom: { secretKeyRef: { name: beemasearch-smtp, key: SMTP_FROM, optional: true } }
           ports: [{ containerPort: 8080, name: http }]
           readinessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /health, port: http }, periodSeconds: 30, failureThreshold: 5 }
           resources:
             requests: { cpu: 20m, memory: 32Mi }
-            limits: { cpu: 500m, memory: 256Mi }   # Argon2id hashing takes ~19 MiB per sign-in
+            limits: { cpu: 500m, memory: 512Mi }   # Argon2id ~19 MiB per sign-in; document uploads and exports (≤50 MB) in memory
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
 ---
 apiVersion: v1

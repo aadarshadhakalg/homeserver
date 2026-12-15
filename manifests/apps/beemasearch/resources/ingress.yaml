@@ -1,5 +1,6 @@
 # Both hosts are public the moment Argo syncs (Cloudflare routes *.aadarshadhakal.com.np here).
-# The site is read-only and built with SITE_NOINDEX=1 (a preview host, kept out of search). The dashboard
+# The site is built with SITE_NOINDEX=1 (a preview host, kept out of search) and has customer accounts, which it
+# proxies to the API under /api/account. The dashboard
 # needs a password plus two-step sign-in for everything except /login; the API itself has no Ingress.
 # The dashboard is beemasearch-admin, not admin.beemasearch: the wildcard DNS record and Cloudflare's
 # certificate cover one level only.
@@ -7,6 +8,9 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: beemasearch-web
+  annotations:
+    # Customers upload policy documents up to 10 MB (nginx's default limit is 1 MB).
+    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
 spec:
   ingressClassName: nginx
   rules:

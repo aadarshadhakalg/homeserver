@@ -40,3 +40,6 @@ spec:
       ports: [{ port: 5432, protocol: TCP }]
     - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: beemasearch-web } } }]
       ports: [{ port: 3000 }]
+    # Email (placeholder): when the beemasearch-smtp Secret is added, also allow the mail server here, e.g.
+    # - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16] } }]
+    #   ports: [{ port: 587, protocol: TCP }, { port: 465, protocol: TCP }]
