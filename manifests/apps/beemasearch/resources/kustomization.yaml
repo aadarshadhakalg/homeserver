@@ -12,8 +12,8 @@ resources:
 # on the API's shape. Pinned by commit sha, never latest.
 images:
   - name: harbor.aadarshadhakal.com.np/beemasearch/api
-    newTag: sha-fa019d716bbcbe35b224032d924af95acb1281b8
+    newTag: sha-5871f7f02576b47bf54c486de201ca941c33036b
   - name: harbor.aadarshadhakal.com.np/beemasearch/web
-    newTag: sha-fa019d716bbcbe35b224032d924af95acb1281b8
+    newTag: sha-5871f7f02576b47bf54c486de201ca941c33036b
   - name: harbor.aadarshadhakal.com.np/beemasearch/admin
-    newTag: sha-fa019d716bbcbe35b224032d924af95acb1281b8
+    newTag: sha-5871f7f02576b47bf54c486de201ca941c33036b
