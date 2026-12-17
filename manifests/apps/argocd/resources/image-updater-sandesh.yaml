@@ -28,3 +28,8 @@ spec:
           manifestTargets:
             kustomize:
               name: harbor.aadarshadhakal.com.np/sandesh/backend
+        - alias: admin
+          imageName: harbor.aadarshadhakal.com.np/sandesh/admin
+          manifestTargets:
+            kustomize:
+              name: harbor.aadarshadhakal.com.np/sandesh/admin

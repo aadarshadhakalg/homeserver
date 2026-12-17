@@ -7,6 +7,7 @@ resources:
   - migrate.yaml
   - api.yaml
   - worker.yaml
+  - admin.yaml
   - ingress.yaml
   - networkpolicy.yaml
 # Non-secret settings shared by the API and the worker. The hash suffix rolls both when a value changes.
@@ -16,7 +17,7 @@ configMapGenerator:
       - NODE_ENV=production
       - PORT=3000
       - PUBLIC_API_URL=https://sandesh.aadarshadhakal.com.np/api/v1
-      # Admin dashboard is not deployed yet; no browser origin needs CORS.
+      # The admin dashboard is a BFF (server-side calls), so no browser origin needs CORS.
       - CORS_ORIGINS=
       # One proxy hop in front of the pod (ingress-nginx). Note that nginx replaces X-Forwarded-For with the
       # cloudflared pod's address, so per-IP rate limits see every client as one IP.
@@ -38,3 +39,5 @@ configMapGenerator:
 images:
   - name: harbor.aadarshadhakal.com.np/sandesh/backend
     newTag: sha-a0d3bf60aa4489213e79a654146ca1019173b125
+  - name: harbor.aadarshadhakal.com.np/sandesh/admin
+    newTag: sha-39397c097bacbc7e4f1cae0a488c178a6c3bda40

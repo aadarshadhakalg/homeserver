@@ -1,6 +1,6 @@
 ---
-# Sandesh: SMS app backend (NestJS API + BullMQ worker). Code lives in the private repo
-# aadarshadhakalg/sandesh (backend/). Its CI pushes harbor.aadarshadhakal.com.np/sandesh/backend:sha-<commit>;
+# Sandesh: SMS app backend (NestJS API + BullMQ worker) and its admin dashboard (Next.js, admin/). Code lives in the private repo
+# aadarshadhakalg/sandesh (backend/). Its CI pushes harbor.aadarshadhakal.com.np/sandesh/{backend,admin}:sha-<commit>;
 # Argo CD Image Updater (ImageUpdater `sandesh` in manifests/apps/argocd/resources/) sets the newest sha
 # tag on this Application as a kustomize image override, and Argo rolls the pods.
 #

@@ -1,0 +1,70 @@
+# Admin dashboard (Next.js standalone, a backend-for-frontend): the browser talks only to this pod, whose
+# route handlers call the API inside the cluster. So the API needs no CORS origin for it, and the session
+# cookies are Secure (Cloudflare terminates TLS; browsers only ever see https).
+# Sign-in is the seeded admin@sandesh.local; its first password is SEED_ADMIN_PASSWORD in sandesh-secrets.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandesh-admin
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: sandesh-admin }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: sandesh-admin, app.kubernetes.io/part-of: sandesh }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 1001, runAsGroup: 1001, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:   # never on the etcd node
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: DoesNotExist }]
+      imagePullSecrets: [{ name: harbor-pull }]
+      containers:
+        - name: admin
+          image: harbor.aadarshadhakal.com.np/sandesh/admin
+          env:
+            - { name: API_BASE_URL, value: "http://sandesh-api.sandesh.svc.cluster.local:3000/api/v1" }
+            - { name: COOKIE_SECURE, value: "true" }
+          ports: [{ containerPort: 3001, name: http }]
+          # /login, not /: the middleware redirects / to /login without a session, and /login renders
+          # without calling the API, so an API outage does not take the dashboard out of rotation.
+          readinessProbe: { httpGet: { path: /login, port: http }, periodSeconds: 10, timeoutSeconds: 3 }
+          livenessProbe: { tcpSocket: { port: http }, initialDelaySeconds: 15, periodSeconds: 30, failureThreshold: 5 }
+          resources:
+            requests: { cpu: 20m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          # Next.js writes its fetch/ISR cache under .next/cache; the rest of the filesystem stays read-only.
+          volumeMounts:
+            - { name: next-cache, mountPath: /app/.next/cache }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: next-cache, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandesh-admin
+spec:
+  selector: { app.kubernetes.io/name: sandesh-admin }
+  ports: [{ name: http, port: 3001, targetPort: http }]
+---
+# sandesh-admin, not admin.sandesh: the wildcard DNS record and Cloudflare's certificate cover one level only.
+# Public the moment Argo syncs; everything except /login needs a session, and the API authorises every call.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sandesh-admin
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: sandesh-admin.aadarshadhakal.com.np
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: sandesh-admin, port: { name: http } } }
