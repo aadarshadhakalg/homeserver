@@ -26,7 +26,7 @@ spec:
           command: [sh, -c, "node_modules/.bin/prisma migrate deploy && node dist/seed.js"]
           env:
             - { name: NODE_ENV, value: production }
-            - { name: SEED_ADMIN_EMAIL, value: admin@sandesh.local }
+            - { name: SEED_ADMIN_EMAIL, value: itsmeaadarsha@gmail.com }
           envFrom: [{ secretRef: { name: sandesh-secrets } }]
           resources:
             requests: { cpu: 50m, memory: 128Mi }
