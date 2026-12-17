@@ -1,9 +1,5 @@
 # Public the moment Argo syncs. The API authenticates every route except sign-up/sign-in, /health and
 # gateway webhooks (signature-checked); Swagger is off in production.
-#
-# sandesh.adarshalocal.com.np is the requested host, but that domain has no DNS delegation and is not on the
-# Cloudflare tunnel, so it serves nothing until it is. sandesh.aadarshadhakal.com.np works today through the
-# wildcard record and tunnel.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -17,12 +13,6 @@ metadata:
 spec:
   ingressClassName: nginx
   rules:
-    - host: sandesh.adarshalocal.com.np
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend: { service: { name: sandesh-api, port: { name: http } } }
     - host: sandesh.aadarshadhakal.com.np
       http:
         paths:

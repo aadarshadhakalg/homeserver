@@ -15,7 +15,7 @@ configMapGenerator:
     literals:
       - NODE_ENV=production
       - PORT=3000
-      - PUBLIC_API_URL=https://sandesh.adarshalocal.com.np/api/v1
+      - PUBLIC_API_URL=https://sandesh.aadarshadhakal.com.np/api/v1
       # Admin dashboard is not deployed yet; no browser origin needs CORS.
       - CORS_ORIGINS=
       # One proxy hop in front of the pod (ingress-nginx). Note that nginx replaces X-Forwarded-For with the
