@@ -30,6 +30,8 @@ configMapGenerator:
       - QUEUE_PREFIX=sandesh
       # Profile pictures, on the sandesh-avatars PVC mounted into the API (storage.yaml).
       - AVATAR_STORAGE_DIR=/data/avatars
+      # On-device speech models for the app, on the read-only sandesh-speech-models PVC (storage.yaml).
+      - SPEECH_MODELS_DIR=/data/speech-models
       # No OpenTelemetry collector runs in this cluster; unset OTEL_EXPORTER_OTLP_ENDPOINT keeps tracing off.
 # Built by CI in aadarshadhakalg/sandesh, pinned by commit sha, never latest. Argo CD Image Updater overrides
 # this tag on the Application with each newer build (see argocd/resources/image-updater-sandesh.yaml).

@@ -1,5 +1,5 @@
-# Public the moment Argo syncs. The API authenticates every route except sign-up/sign-in, /health and
-# gateway webhooks (signature-checked); Swagger is off in production.
+# Public the moment Argo syncs. The API authenticates every route except sign-up/sign-in, /health,
+# gateway webhooks (signature-checked) and the read-only /speech-models downloads; Swagger is off in production.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

@@ -41,9 +41,11 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             - { name: avatars, mountPath: /data/avatars }
+            - { name: speech-models, mountPath: /data/speech-models, readOnly: true }
       volumes:
         - { name: tmp, emptyDir: {} }
         - { name: avatars, persistentVolumeClaim: { claimName: sandesh-avatars } }
+        - { name: speech-models, persistentVolumeClaim: { claimName: sandesh-speech-models, readOnly: true } }
 ---
 apiVersion: v1
 kind: Service
