@@ -1,0 +1,36 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sandesh
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - migrate.yaml
+  - api.yaml
+  - worker.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+# Non-secret settings shared by the API and the worker. The hash suffix rolls both when a value changes.
+configMapGenerator:
+  - name: sandesh-config
+    literals:
+      - NODE_ENV=production
+      - PORT=3000
+      - PUBLIC_API_URL=https://sandesh.adarshalocal.com.np/api/v1
+      # Admin dashboard is not deployed yet; no browser origin needs CORS.
+      - CORS_ORIGINS=
+      # One proxy hop in front of the pod (ingress-nginx). Note that nginx replaces X-Forwarded-For with the
+      # cloudflared pod's address, so per-IP rate limits see every client as one IP.
+      - TRUST_PROXY=1
+      # Empty: verification and reset codes go to the API log instead of email until SMTP is configured.
+      - SMTP_URL=
+      - SMS_SEND_RATE_PER_SECOND=10
+      - SMS_WORKER_CONCURRENCY=4
+      - QUEUE_PREFIX=sandesh
+      # Profile pictures, on the sandesh-avatars PVC mounted into the API (storage.yaml).
+      - AVATAR_STORAGE_DIR=/data/avatars
+      # No OpenTelemetry collector runs in this cluster; unset OTEL_EXPORTER_OTLP_ENDPOINT keeps tracing off.
+# Built by CI in aadarshadhakalg/sandesh, pinned by commit sha, never latest. Argo CD Image Updater overrides
+# this tag on the Application with each newer build (see argocd/resources/image-updater-sandesh.yaml).
+images:
+  - name: harbor.aadarshadhakal.com.np/sandesh/backend
+    newTag: sha-a0d3bf60aa4489213e79a654146ca1019173b125

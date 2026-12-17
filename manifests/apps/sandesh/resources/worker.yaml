@@ -1,0 +1,36 @@
+# Queue processors (APP_ROLE=worker): campaign sends, delivery reports. No HTTP listener, so no probes;
+# a crash exits the process and Kubernetes restarts it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandesh-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: sandesh-worker }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: sandesh-worker, app.kubernetes.io/part-of: sandesh }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:   # never on the etcd node
+            nodeSelectorTerms:
+              - matchExpressions: [{ key: node-role.kubernetes.io/control-plane, operator: DoesNotExist }]
+      imagePullSecrets: [{ name: harbor-pull }]
+      containers:
+        - name: worker
+          image: harbor.aadarshadhakal.com.np/sandesh/backend
+          env:
+            - { name: APP_ROLE, value: worker }
+          envFrom:
+            - configMapRef: { name: sandesh-config }
+            - secretRef: { name: sandesh-secrets }
+          resources:
+            requests: { cpu: 20m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: {} }]
