@@ -21,6 +21,8 @@ configMapGenerator:
       # One proxy hop in front of the pod (ingress-nginx). Note that nginx replaces X-Forwarded-For with the
       # cloudflared pod's address, so per-IP rate limits see every client as one IP.
       - TRUST_PROXY=1
+      # ingress-nginx rewrites X-Forwarded-For to the cloudflared pod; Cloudflare sets the real client IP here.
+      - CLIENT_IP_HEADER=cf-connecting-ip
       # Empty: verification and reset codes go to the API log instead of email until SMTP is configured.
       - SMTP_URL=
       - SMS_SEND_RATE_PER_SECOND=10
