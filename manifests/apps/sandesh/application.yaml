@@ -7,7 +7,7 @@
 # Created out of band in namespace sandesh (this repo is public):
 #   - Secret `sandesh-secrets`: DATABASE_URL, REDIS_URL (shared Redis, DB 2), JWT_ACCESS_SECRET,
 #     CREDENTIALS_ENCRYPTION_KEY (32 bytes, base64; encrypts SMS-gateway credentials in the database, so
-#     losing it means re-entering them) and SEED_ADMIN_PASSWORD (first password of admin@sandesh.local,
+#     losing it means re-entering them) and SEED_ADMIN_PASSWORD (only used if the admin account does not exist yet,
 #     used only when that account does not exist yet).
 #   - Secret `harbor-pull`: robot$sandesh+cluster (pull on project sandesh).
 # And in namespace argocd: `sandesh-harbor-pull` (same robot, for Image Updater's tag listing).

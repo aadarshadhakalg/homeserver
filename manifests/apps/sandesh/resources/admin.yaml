@@ -1,7 +1,7 @@
 # Admin dashboard (Next.js standalone, a backend-for-frontend): the browser talks only to this pod, whose
 # route handlers call the API inside the cluster. So the API needs no CORS origin for it, and the session
 # cookies are Secure (Cloudflare terminates TLS; browsers only ever see https).
-# Sign-in is the seeded admin@sandesh.local; its first password is SEED_ADMIN_PASSWORD in sandesh-secrets.
+# Sign-in is the admin account itsmeaadarsha@gmail.com (its own password; admin@sandesh.local is suspended).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
