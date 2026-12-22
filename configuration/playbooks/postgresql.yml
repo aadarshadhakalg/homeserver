@@ -8,6 +8,10 @@
 #
 # Only roles present in postgresql_passwords are managed, so you can rotate or
 # add one database without touching the credentials of the others.
+#
+# Removing an entry drops nothing: the tasks below only ensure that what is
+# listed exists. The prune tasks at the end drop what is no longer listed, and
+# run only when asked for with --tags prune.
 
 - name: PostgreSQL server
   hosts: db
@@ -138,3 +142,59 @@
         label: "{{ item.name }}"
       become: true
       become_user: postgres
+
+    # Pruning is irreversible, so it is tagged never: a plain run, site.yml and
+    # --tags all all skip it. Preview with --check before the real run:
+    #   ansible-playbook playbooks/postgresql.yml --tags prune --check
+    #   ansible-playbook playbooks/postgresql.yml --tags prune
+    # Anything created by hand rather than through postgresql_databases counts
+    # as unlisted and is dropped too.
+    - name: Read the databases and roles on the server
+      community.postgresql.postgresql_info:
+        filter: databases,roles
+      register: postgresql_present
+      become: true
+      become_user: postgres
+      tags: [never, prune]
+
+    - name: Work out what postgresql_databases no longer lists
+      ansible.builtin.set_fact:
+        postgresql_stale_databases: >-
+          {{ postgresql_present.databases | list
+             | difference(['postgres', 'template0', 'template1'])
+             | difference(postgresql_databases | map(attribute='name')) }}
+        # Superusers and roles that cannot log in are never app roles, so
+        # postgres and any group roles are left alone.
+        postgresql_stale_roles: >-
+          {{ postgresql_present.roles | dict2items
+             | selectattr('value.canlogin') | rejectattr('value.superuser')
+             | map(attribute='key')
+             | difference(postgresql_databases | map(attribute='user')) }}
+      tags: [never, prune]
+
+    - name: Show what will be dropped
+      ansible.builtin.debug:
+        msg:
+          databases: "{{ postgresql_stale_databases }}"
+          roles: "{{ postgresql_stale_roles }}"
+      tags: [never, prune]
+
+    # Databases before roles: a role's grants live inside its database and go
+    # with it, after which the role has nothing left that blocks DROP ROLE.
+    - name: Drop databases that are no longer listed
+      community.postgresql.postgresql_db:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ postgresql_stale_databases }}"
+      become: true
+      become_user: postgres
+      tags: [never, prune]
+
+    - name: Drop roles that are no longer listed
+      community.postgresql.postgresql_user:
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ postgresql_stale_roles }}"
+      become: true
+      become_user: postgres
+      tags: [never, prune]
