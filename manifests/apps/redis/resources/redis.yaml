@@ -81,7 +81,6 @@ spec:
       targetPort: redis
 ---
 # Defence in depth alongside the password: only listed consumers may reach it.
-# Sandesh uses DB 2 for its BullMQ queues and rate-limit counters.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -97,9 +96,6 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: beema
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: sandesh
       ports:
         - protocol: TCP
           port: 6379

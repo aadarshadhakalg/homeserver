@@ -20,7 +20,6 @@
       - { name: harbor, user: harbor }
       - { name: vlogs, user: vlogs }
       - { name: beemasearch, user: beemasearch }
-      - { name: sandesh, user: sandesh }
   handlers:
     - name: Restart postgresql
       ansible.builtin.systemd:

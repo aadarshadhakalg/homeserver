@@ -77,11 +77,11 @@ Cloudflare's free plan caps request bodies at 100 MB and proxies only HTTP and W
   - add an entry to `postgresql_databases` in `postgresql.yml`;
   - add its password to `secrets.yml`;
   - re-run the playbook. Only roles whose passwords are supplied are touched, and each role may reach only its own database from `10.0.0.0/24` (canal SNATs pod traffic to the node IP).
-- The shared Redis in the `redis` namespace (password auth) serves Sandesh (DB 2). Its NetworkPolicy admits only listed namespaces (plus `beema`, which no longer exists), so a new consumer must be added there. Harbor uses a chart-managed instance. Harbor forces DB index 0 and builds a `redis://:password@` URL, whose empty username Redis 8 rejects.
+- The shared Redis in the `redis` namespace (password auth) has no consumers at the moment. Its NetworkPolicy admits only listed namespaces (only `beema`, which no longer exists), so a new consumer must be added there. Harbor uses a chart-managed instance. Harbor forces DB index 0 and builds a `redis://:password@` URL, whose empty username Redis 8 rejects.
 
 ### Secrets
 
-The repo is public. Kubernetes Secrets are created out of band with `kubectl create secret`. The manifests reference `cloudflared-token`, `redis-auth`, `harbor-db`, `harbor-admin`, `falkordb-auth` (key `password`), `falkordb-mcp` (key `api-key`; an empty value turns MCP auth off), and for vlogs `vlogs-secrets` and `harbor-pull` in its namespace plus the Argo repo credential `repo-vlogs`, for aadarshabot `aadarshabot-secrets`, `aadarshabot-fcm` and `harbor-pull`, and for sandesh `sandesh-secrets` and `harbor-pull` in its namespace plus `sandesh-harbor-pull` in argocd (Image Updater). Setup steps for the tunnel, including its Secret, are in `manifests/apps/cloudflared/README.md`.
+The repo is public. Kubernetes Secrets are created out of band with `kubectl create secret`. The manifests reference `cloudflared-token`, `redis-auth`, `harbor-db`, `harbor-admin`, `falkordb-auth` (key `password`), `falkordb-mcp` (key `api-key`; an empty value turns MCP auth off), and for vlogs `vlogs-secrets` and `harbor-pull` in its namespace plus the Argo repo credential `repo-vlogs`, and for aadarshabot `aadarshabot-secrets`, `aadarshabot-fcm` and `harbor-pull`. Setup steps for the tunnel, including its Secret, are in `manifests/apps/cloudflared/README.md`.
 
 ## Conventions
 
